@@ -3437,8 +3437,8 @@ dependencies = [
  "unbound-3d-core",
  "unbound-3d-pipelines",
  "unbound-3d-render",
- "unbound-app",
- "unbound-gpu",
+ "unbound-app 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
  "unbound-ui",
 ]
 
@@ -3478,14 +3478,14 @@ dependencies = [
  "accesskit",
  "unbound-3d-core",
  "unbound-3d-host",
- "unbound-a11y",
- "unbound-app",
- "unbound-gpu",
- "unbound-input",
- "unbound-math",
- "unbound-text",
- "unbound-theme",
- "unbound-widgets",
+ "unbound-a11y 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-app 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-text 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-widgets 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
 ]
 
 [[package]]
@@ -3495,8 +3495,19 @@ source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04
 dependencies = [
  "accesskit",
  "rustc-hash",
- "unbound-math",
- "unbound-workspace-hack",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-a11y"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "accesskit",
+ "rustc-hash",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3505,7 +3516,16 @@ version = "0.1.0"
 source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67#6b304c4165bca4c04e77fb2356f9612d319e4a67"
 dependencies = [
  "bytemuck",
- "unbound-workspace-hack",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-abi"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "bytemuck",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3513,8 +3533,17 @@ name = "unbound-anim"
 version = "0.1.0"
 source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67#6b304c4165bca4c04e77fb2356f9612d319e4a67"
 dependencies = [
- "unbound-math",
- "unbound-workspace-hack",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-anim"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3533,31 +3562,74 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
- "unbound-a11y",
- "unbound-abi",
- "unbound-anim",
- "unbound-asset",
- "unbound-backdrop",
- "unbound-canvas",
- "unbound-devtools",
- "unbound-gpu",
- "unbound-headless",
- "unbound-host",
- "unbound-i18n",
- "unbound-i18n-codegen",
- "unbound-icons",
- "unbound-input",
- "unbound-layout",
- "unbound-math",
- "unbound-mcp",
- "unbound-platform",
- "unbound-settings-core",
- "unbound-text",
- "unbound-theme",
- "unbound-widgets",
- "unbound-workspace",
- "unbound-workspace-hack",
- "unbound-world",
+ "unbound-a11y 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-anim 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-asset 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-backdrop 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-canvas 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-devtools 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-headless 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-host 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n-codegen 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-icons 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-layout 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-mcp 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-platform 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-settings-core 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-text 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-widgets 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-world 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-app"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "accesskit",
+ "ash",
+ "crossbeam-channel",
+ "getrandom 0.4.4",
+ "log",
+ "png",
+ "raw-window-handle",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "tracing",
+ "unbound-a11y 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-anim 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-asset 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-backdrop 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-canvas 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-devtools 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-headless 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-host 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-i18n-codegen 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-icons 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-layout 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-mcp 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-platform 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-settings-core 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-text 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-widgets 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-world 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3567,7 +3639,17 @@ source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04
 dependencies = [
  "crossbeam-channel",
  "png",
- "unbound-workspace-hack",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-asset"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "crossbeam-channel",
+ "png",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3576,7 +3658,18 @@ version = "0.1.0"
 source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67#6b304c4165bca4c04e77fb2356f9612d319e4a67"
 dependencies = [
  "png",
- "unbound-workspace-hack",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "windows",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "unbound-backdrop"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "png",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
  "windows",
  "zune-jpeg",
 ]
@@ -3587,8 +3680,18 @@ version = "0.1.0"
 source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67#6b304c4165bca4c04e77fb2356f9612d319e4a67"
 dependencies = [
  "rustc-hash",
- "unbound-math",
- "unbound-workspace-hack",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-canvas"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "rustc-hash",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3598,7 +3701,17 @@ source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04
 dependencies = [
  "rustc-hash",
  "smallvec",
- "unbound-workspace-hack",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-dag-layout"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "rustc-hash",
+ "smallvec",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3608,17 +3721,37 @@ source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04
 dependencies = [
  "rustc-hash",
  "serde",
- "unbound-anim",
- "unbound-gpu",
- "unbound-i18n",
- "unbound-i18n-codegen",
- "unbound-icons",
- "unbound-input",
- "unbound-math",
- "unbound-text",
- "unbound-theme",
- "unbound-widgets",
- "unbound-workspace-hack",
+ "unbound-anim 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n-codegen 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-icons 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-text 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-widgets 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-devtools"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "rustc-hash",
+ "serde",
+ "unbound-anim 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-i18n-codegen 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-icons 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-text 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-widgets 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3628,7 +3761,7 @@ dependencies = [
  "serde_json",
  "unbound-3d-host",
  "unbound-3d-ui",
- "unbound-app",
+ "unbound-app 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
  "unbound-engine-animation",
  "unbound-engine-assets",
  "unbound-engine-audio",
@@ -3641,8 +3774,8 @@ dependencies = [
  "unbound-engine-physics",
  "unbound-engine-render",
  "unbound-engine-ui",
- "unbound-gpu",
- "unbound-i18n",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
  "workspace-hack",
 ]
 
@@ -3722,10 +3855,12 @@ dependencies = [
  "unbound-3d-host",
  "unbound-3d-render",
  "unbound-3d-ui",
+ "unbound-app 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
  "unbound-engine-assets",
  "unbound-engine-core",
  "unbound-engine-persist",
- "unbound-text",
+ "unbound-mcp 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-text 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
  "unbound-ui",
  "workspace-hack",
 ]
@@ -3799,7 +3934,7 @@ dependencies = [
  "unbound-3d-pipelines",
  "unbound-3d-render",
  "unbound-engine-core",
- "unbound-gpu",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
  "workspace-hack",
 ]
 
@@ -3808,12 +3943,12 @@ name = "unbound-engine-ui"
 version = "0.1.0"
 dependencies = [
  "unbound-3d-ui",
- "unbound-app",
+ "unbound-app 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
  "unbound-engine-core",
- "unbound-i18n",
- "unbound-text",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-text 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
  "unbound-ui",
- "unbound-widgets",
+ "unbound-widgets 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
  "workspace-hack",
 ]
 
@@ -3826,12 +3961,30 @@ dependencies = [
  "bytemuck",
  "libloading 0.9.1",
  "raw-window-handle",
- "unbound-asset",
- "unbound-graph",
- "unbound-math",
- "unbound-theme",
- "unbound-vector",
- "unbound-workspace-hack",
+ "unbound-asset 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-graph 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-vector 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "windows",
+]
+
+[[package]]
+name = "unbound-gpu"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "ash",
+ "bytemuck",
+ "libloading 0.9.1",
+ "raw-window-handle",
+ "unbound-asset 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-graph 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-vector 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
  "windows",
 ]
 
@@ -3841,7 +3994,16 @@ version = "0.1.0"
 source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67#6b304c4165bca4c04e77fb2356f9612d319e4a67"
 dependencies = [
  "rustc-hash",
- "unbound-workspace-hack",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-graph"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "rustc-hash",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3853,11 +4015,27 @@ dependencies = [
  "rkyv",
  "serde",
  "slotmap",
- "unbound-a11y",
- "unbound-input",
- "unbound-math",
- "unbound-workspace-hack",
- "unbound-world",
+ "unbound-a11y 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-world 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-headless"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "postcard",
+ "rkyv",
+ "serde",
+ "slotmap",
+ "unbound-a11y 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-world 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3867,14 +4045,33 @@ source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04
 dependencies = [
  "libloading 0.9.1",
  "rustc-hash",
- "unbound-abi",
- "unbound-workspace-hack",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-host"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "libloading 0.9.1",
+ "rustc-hash",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
 name = "unbound-i18n"
 version = "0.1.0"
 source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67#6b304c4165bca4c04e77fb2356f9612d319e4a67"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "unbound-i18n"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
 dependencies = [
  "serde",
 ]
@@ -3888,6 +4085,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "unbound-i18n-codegen"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "toml",
+]
+
+[[package]]
 name = "unbound-icons"
 version = "0.1.0"
 source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67#6b304c4165bca4c04e77fb2356f9612d319e4a67"
@@ -3896,10 +4101,25 @@ dependencies = [
  "resvg",
  "rustc-hash",
  "tiny-skia",
- "unbound-anim",
- "unbound-math",
- "unbound-theme",
- "unbound-workspace-hack",
+ "unbound-anim 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-icons"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "png",
+ "resvg",
+ "rustc-hash",
+ "tiny-skia",
+ "unbound-anim 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3910,11 +4130,26 @@ dependencies = [
  "rustc-hash",
  "serde",
  "smallvec",
- "unbound-abi",
- "unbound-canvas",
- "unbound-math",
- "unbound-vector",
- "unbound-workspace-hack",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-canvas 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-vector 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-input"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "rustc-hash",
+ "serde",
+ "smallvec",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-canvas 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-vector 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3924,9 +4159,9 @@ source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04
 dependencies = [
  "serde",
  "serde_json",
- "unbound-i18n",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
  "unbound-settings",
- "unbound-workspace-hack",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
 ]
 
 [[package]]
@@ -3937,10 +4172,24 @@ dependencies = [
  "rayon",
  "rustc-hash",
  "taffy",
- "unbound-abi",
- "unbound-math",
- "unbound-workspace-hack",
- "unbound-world",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-world 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-layout"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "rayon",
+ "rustc-hash",
+ "taffy",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-world 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3951,7 +4200,18 @@ dependencies = [
  "bytemuck",
  "half",
  "serde",
- "unbound-workspace-hack",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-math"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "bytemuck",
+ "half",
+ "serde",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3963,7 +4223,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
- "unbound-workspace-hack",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-mcp"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "getrandom 0.4.4",
+ "serde",
+ "serde_json",
+ "tracing",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -3981,12 +4253,42 @@ dependencies = [
  "raw-window-handle",
  "smithay-client-toolkit",
  "tracing",
- "unbound-a11y",
- "unbound-gpu",
- "unbound-icons",
- "unbound-input",
- "unbound-math",
- "unbound-workspace-hack",
+ "unbound-a11y 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-icons 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "windows",
+ "windows-core",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
+name = "unbound-platform"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "accesskit",
+ "accesskit_unix",
+ "accesskit_windows",
+ "futures-lite",
+ "libc",
+ "log",
+ "png",
+ "raw-window-handle",
+ "smithay-client-toolkit",
+ "tracing",
+ "unbound-a11y 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-icons 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
@@ -4005,24 +4307,24 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
- "unbound-a11y",
- "unbound-abi",
- "unbound-anim",
- "unbound-app",
- "unbound-asset",
- "unbound-gpu",
- "unbound-i18n",
- "unbound-i18n-codegen",
- "unbound-icons",
- "unbound-input",
- "unbound-math",
- "unbound-platform",
- "unbound-settings-core",
- "unbound-text",
- "unbound-theme",
- "unbound-widgets",
- "unbound-workspace-hack",
- "unbound-world",
+ "unbound-a11y 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-anim 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-app 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-asset 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n-codegen 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-icons 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-platform 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-settings-core 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-text 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-widgets 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-world 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
 ]
 
 [[package]]
@@ -4032,9 +4334,21 @@ source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04
 dependencies = [
  "serde",
  "serde_json",
- "unbound-i18n",
- "unbound-i18n-codegen",
- "unbound-workspace-hack",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n-codegen 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-settings-core"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "serde",
+ "serde_json",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-i18n-codegen 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -4043,14 +4357,14 @@ version = "0.1.0"
 source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67#6b304c4165bca4c04e77fb2356f9612d319e4a67"
 dependencies = [
  "serde",
- "unbound-app",
- "unbound-i18n",
- "unbound-i18n-codegen",
- "unbound-icons",
- "unbound-theme",
- "unbound-widgets",
- "unbound-workspace",
- "unbound-workspace-hack",
+ "unbound-app 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n-codegen 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-icons 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-widgets 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
 ]
 
 [[package]]
@@ -4063,9 +4377,26 @@ dependencies = [
  "rustc-hash",
  "serde",
  "swash",
- "unbound-math",
- "unbound-theme",
- "unbound-workspace-hack",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "windows",
+ "windows-numerics",
+]
+
+[[package]]
+name = "unbound-text"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "bytemuck",
+ "cosmic-text",
+ "rustc-hash",
+ "serde",
+ "swash",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
  "windows",
  "windows-numerics",
 ]
@@ -4076,11 +4407,24 @@ version = "0.1.0"
 source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67#6b304c4165bca4c04e77fb2356f9612d319e4a67"
 dependencies = [
  "serde",
- "unbound-anim",
- "unbound-i18n",
- "unbound-math",
- "unbound-settings-core",
- "unbound-workspace-hack",
+ "unbound-anim 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-settings-core 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-theme"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "serde",
+ "unbound-anim 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-settings-core 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -4091,26 +4435,26 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
- "unbound-app",
- "unbound-dag-layout",
- "unbound-devtools",
- "unbound-gpu",
- "unbound-headless",
- "unbound-i18n",
- "unbound-icons",
+ "unbound-app 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-dag-layout 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-devtools 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-headless 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-icons 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
  "unbound-installer-bridge",
- "unbound-math",
- "unbound-platform",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-platform 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
  "unbound-settings",
- "unbound-settings-core",
+ "unbound-settings-core 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
  "unbound-surfaces",
- "unbound-text",
- "unbound-theme",
+ "unbound-text 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
  "unbound-welcome",
- "unbound-widgets",
- "unbound-workspace",
- "unbound-workspace-hack",
- "unbound-world",
+ "unbound-widgets 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-world 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
 ]
 
 [[package]]
@@ -4119,8 +4463,18 @@ version = "0.1.0"
 source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67#6b304c4165bca4c04e77fb2356f9612d319e4a67"
 dependencies = [
  "bytemuck",
- "unbound-math",
- "unbound-workspace-hack",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-vector"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "bytemuck",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
@@ -4131,19 +4485,19 @@ dependencies = [
  "accesskit",
  "serde",
  "serde_json",
- "unbound-a11y",
- "unbound-abi",
- "unbound-app",
- "unbound-i18n",
- "unbound-i18n-codegen",
- "unbound-icons",
- "unbound-input",
- "unbound-math",
- "unbound-text",
- "unbound-theme",
- "unbound-widgets",
- "unbound-workspace-hack",
- "unbound-world",
+ "unbound-a11y 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-app 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n-codegen 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-icons 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-text 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-widgets 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-world 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
 ]
 
 [[package]]
@@ -4156,25 +4510,57 @@ dependencies = [
  "serde",
  "slotmap",
  "smallvec",
- "unbound-a11y",
- "unbound-abi",
- "unbound-anim",
- "unbound-asset",
- "unbound-canvas",
- "unbound-dag-layout",
- "unbound-gpu",
- "unbound-headless",
- "unbound-i18n",
- "unbound-i18n-codegen",
- "unbound-icons",
- "unbound-input",
- "unbound-math",
- "unbound-text",
- "unbound-theme",
- "unbound-vector",
- "unbound-workspace",
- "unbound-workspace-hack",
- "unbound-world",
+ "unbound-a11y 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-anim 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-asset 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-canvas 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-dag-layout 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-headless 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-i18n-codegen 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-icons 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-text 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-vector 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-world 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "unbound-widgets"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "accesskit",
+ "rustc-hash",
+ "serde",
+ "slotmap",
+ "smallvec",
+ "unbound-a11y 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-anim 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-asset 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-canvas 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-dag-layout 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-gpu 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-headless 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-i18n 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-i18n-codegen 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-icons 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-text 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-theme 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-vector 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-world 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
  "unicode-segmentation",
 ]
 
@@ -4184,14 +4570,62 @@ version = "0.1.0"
 source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67#6b304c4165bca4c04e77fb2356f9612d319e4a67"
 dependencies = [
  "serde",
- "unbound-input",
- "unbound-workspace-hack",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-workspace"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "serde",
+ "unbound-input 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]
 name = "unbound-workspace-hack"
 version = "0.1.0"
 source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67#6b304c4165bca4c04e77fb2356f9612d319e4a67"
+dependencies = [
+ "bitflags",
+ "bytemuck",
+ "cosmic-text",
+ "crossbeam-utils",
+ "either",
+ "fastrand",
+ "futures-core",
+ "futures-io",
+ "futures-util",
+ "hashbrown 0.17.2",
+ "libc",
+ "log",
+ "memchr",
+ "once_cell",
+ "phf_shared",
+ "proc-macro2",
+ "quote",
+ "rustc-hash",
+ "serde",
+ "serde_core",
+ "slab",
+ "slotmap",
+ "smallvec",
+ "syn 2.0.119",
+ "syn 3.0.10",
+ "thiserror 2.0.24",
+ "uuid",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "unbound-workspace-hack"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
 dependencies = [
  "bitflags",
  "bytemuck",
@@ -4234,9 +4668,22 @@ dependencies = [
  "bytemuck",
  "rustc-hash",
  "slotmap",
- "unbound-abi",
- "unbound-math",
- "unbound-workspace-hack",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=6b304c4165bca4c04e77fb2356f9612d319e4a67)",
+]
+
+[[package]]
+name = "unbound-world"
+version = "0.1.0"
+source = "git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7#8c7fdb21d6af683cad1279c65c8953febc4253f7"
+dependencies = [
+ "bytemuck",
+ "rustc-hash",
+ "slotmap",
+ "unbound-abi 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-math 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
+ "unbound-workspace-hack 0.1.0 (git+https://github.com/unbound-ui/unbound-ui.git?rev=8c7fdb21d6af683cad1279c65c8953febc4253f7)",
 ]
 
 [[package]]

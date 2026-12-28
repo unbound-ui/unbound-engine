@@ -47,6 +47,10 @@ unbound-widgets = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = 
 unbound-text = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6b304c4165bca4c04e77fb2356f9612d319e4a67" }
 unbound-i18n = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6b304c4165bca4c04e77fb2356f9612d319e4a67" }
 
+# 上游 unbound-ui 统一业务能力与控制面基线（ADR-0174 M1，独立于 unbound-3d 渲染桥 rev）
+unbound-app-control-plane = { package = "unbound-app", git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8c7fdb21d6af683cad1279c65c8953febc4253f7" }
+unbound-mcp = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8c7fdb21d6af683cad1279c65c8953febc4253f7" }
+
 # 轻量基础依赖（与 unbound-3d 保持一致）
 bytemuck = { version = "1.25", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
