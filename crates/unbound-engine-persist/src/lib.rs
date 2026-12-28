@@ -51,6 +51,7 @@ pub mod prefab_merge;
 pub mod prefab_override;
 pub mod save;
 pub mod save_delta_checkpoint;
+pub mod save_integrity_repair;
 pub mod save_schema_migration;
 pub mod scene;
 pub mod scene_patch;
@@ -1448,6 +1449,17 @@ pub use save_delta_checkpoint::{
     SAVE_DELTA_CHECKPOINT_GENESIS_PARENT_HASH, SAVE_DELTA_CHECKPOINT_SCHEMA_VERSION,
     SAVE_DELTA_CHECKPOINT_STATE_DOMAIN, SaveDeltaCheckpointChain, SaveDeltaCheckpointError,
     SaveStateMap, compute_state_digest_hex, diff_save_states,
+};
+pub use save_integrity_repair::{
+    DEFAULT_MAX_AUDIT_HISTORY, DEFAULT_MAX_GENERATIONS, DEFAULT_MAX_QUARANTINE_RECORDS,
+    GenerationDiagnostic, MAX_ALLOWED_GENERATIONS, MAX_SLOT_NAME_LEN, QuarantinedGenerationRecord,
+    SAVE_GENERATION_ENVELOPE_MAGIC, SAVE_GENERATION_ENVELOPE_VERSION,
+    SAVE_GENERATION_FIXED_HEADER_LEN, SAVE_INTEGRITY_DEFAULT_MAX_PAYLOAD_BYTES,
+    SAVE_INTEGRITY_HEADER_DIGEST_DOMAIN, SAVE_INTEGRITY_PAYLOAD_DIGEST_DOMAIN,
+    SAVE_INTEGRITY_RAW_QUARANTINE_DOMAIN, SAVE_INTEGRITY_REPORT_DIGEST_DOMAIN,
+    SAVE_INTEGRITY_RING_STATE_DOMAIN, SaveGenerationEnvelope, SaveGenerationRing,
+    SaveIntegrityRepairError, SaveRecoveryOutcome, SaveRecoveryReport, SaveRecoveryStatus,
+    SaveRepairCode, SaveRepairPolicy, validate_repair_slot_name,
 };
 pub use save_schema_migration::{
     ATOMIC_UPGRADE_BACKUP_SUFFIX, ATOMIC_UPGRADE_STAGE_SUFFIX, AtomicUpgradeReport,
