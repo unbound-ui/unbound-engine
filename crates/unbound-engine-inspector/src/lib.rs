@@ -38,6 +38,7 @@ pub mod narrative_quest_delta_patch_panel;
 pub mod pie;
 pub mod protocol;
 pub mod registry;
+pub mod scene_hierarchy_diff;
 pub mod timeline;
 pub mod timeline_codec;
 pub mod undo;
@@ -691,6 +692,17 @@ pub use protocol::{
 pub use registry::{
     ComponentSnapshot, EntityName, EntityPersistentId, EntitySnapshot, FieldSnapshot,
     InspectorComponentRegistry, SnapshotFieldKind, find_entity_by_bits,
+};
+pub use scene_hierarchy_diff::{
+    ActiveStateFilter, ComponentChangeKind, ComponentChangeRecord, ComponentFilterMode,
+    EntityAddedDiff, EntityComponentDiffRecord, EntityMetadataDiff, EntityRemovedDiff,
+    EntityReparentDiff, HierarchyDetachmentReason, HierarchyFlatRow, HierarchySubtreeStats,
+    PropertyChangeKind, PropertyFieldDiff, SCENE_DIFF_DIGEST_DOMAIN, SCENE_HIERARCHY_DIGEST_DOMAIN,
+    SceneEntityQuery, SceneEntityRecord, SceneEntitySortKey, SceneHierarchyAnomaly,
+    SceneHierarchyIndex, SceneHierarchyNode, SceneHierarchyViewModel, SceneSnapshotDiffReport,
+    SceneSortDirection, SceneSortSpec, TagFilterMode, VisibilityStateFilter,
+    canonical_field_value_eq, diff_scene_snapshots, diff_scene_snapshots_with_ticks,
+    diff_world_summary_scenes,
 };
 pub use timeline::{
     DEFAULT_TIMELINE_CAPACITY, FrameTimelineRing, FrameTimelineSnapshot, TimelineMarker,
