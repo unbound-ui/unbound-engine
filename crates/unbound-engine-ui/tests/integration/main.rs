@@ -46,6 +46,7 @@ mod pie_viewport_passthrough;
 mod radial_cooldown_sweep_tracker_tests;
 mod radial_wheel_controller;
 mod rich_text_bidi;
+mod segmented_health_shield_bar_animator_tests;
 mod subtitle_cue_scheduler;
 mod tooltip_anchor_placer_tests;
 mod w4_focus_and_projection;
