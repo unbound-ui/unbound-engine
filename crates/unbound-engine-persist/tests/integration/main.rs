@@ -54,6 +54,7 @@ mod scene_prefab_schema;
 mod schema_migration_and_recovery;
 mod value_bridge;
 mod w5_autosave_recovery;
+mod world_chunk_wal;
 
 use std::collections::BTreeMap;
 use std::fs;
