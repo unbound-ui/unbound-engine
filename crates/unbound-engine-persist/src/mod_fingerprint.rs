@@ -72,7 +72,7 @@ fn decode_hex_32_raw(input: &str) -> Result<[u8; 32], String> {
         ));
     }
     let mut out = [0u8; 32];
-    for (idx, chunk) in raw.chunks_exact(2).enumerate() {
+    for (idx, chunk) in raw.as_chunks::<2>().0.iter().enumerate() {
         let hi = decode_lower_hex_nibble(chunk[0])
             .ok_or_else(|| format!("invalid lowercase hex byte at index {}", idx * 2))?;
         let lo = decode_lower_hex_nibble(chunk[1])

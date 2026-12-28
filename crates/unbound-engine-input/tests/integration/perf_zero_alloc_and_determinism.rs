@@ -448,7 +448,12 @@ fn replay_codec_snapshot_haptic_trace_and_scripted_source_into_zero_alloc() {
 
 #[test]
 fn combo_chord_boundary_priority_and_progress_determinism() {
-    let run_once = || -> (Vec<u64>, Vec<(u64, usize, usize, usize)>, Vec<Option<usize>>) {
+    type DeterministicRunSample = (
+        Vec<u64>,
+        Vec<(u64, usize, usize, usize)>,
+        Vec<Option<usize>>,
+    );
+    let run_once = || -> DeterministicRunSample {
         let (mut rt, actions) = build_hardening_runtime();
         let chord_id = ComboId::from_name("parry_chord");
         let hi_combo_id = ComboId::from_name("hi_priority_combo");
@@ -637,7 +642,7 @@ fn combo_chord_boundary_priority_and_progress_determinism() {
     let run_b = run_once();
     assert_eq!(run_a, run_b);
     assert!(
-        run_a.2.iter().any(|s| *s == Some(2)),
+        run_a.2.contains(&Some(2)),
         "expected intermediate 2-step progress before finisher"
     );
 }

@@ -923,23 +923,22 @@ fn evaluate_from_compatibility(
         false
     };
 
-    if has_vfs_mismatch {
-        if let Some(vfs_mismatch) = compatibility
+    if has_vfs_mismatch
+        && let Some(vfs_mismatch) = compatibility
             .mismatches
             .iter()
             .find(|m| matches!(m, ModMismatchKind::VfsSnapshotHashMismatch { .. }))
-        {
-            if vfs_hash_drifted {
-                diagnostic_codes.insert(String::from(POLICY_DIAG_VFS_HASH_DRIFT));
-            }
-            hazards.push(ModSlotHazard {
-                kind: ModHazardKind::VfsHashDrift,
-                mod_id: None,
-                diagnostic_code: String::from(POLICY_DIAG_VFS_HASH_DRIFT),
-                blocking: vfs_hash_drifted,
-                detail: vfs_mismatch.to_string(),
-            });
+    {
+        if vfs_hash_drifted {
+            diagnostic_codes.insert(String::from(POLICY_DIAG_VFS_HASH_DRIFT));
         }
+        hazards.push(ModSlotHazard {
+            kind: ModHazardKind::VfsHashDrift,
+            mod_id: None,
+            diagnostic_code: String::from(POLICY_DIAG_VFS_HASH_DRIFT),
+            blocking: vfs_hash_drifted,
+            detail: vfs_mismatch.to_string(),
+        });
     }
 
     let missing_limit_exceeded = config
