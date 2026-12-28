@@ -43,11 +43,23 @@ assert_eq!(state.get_field("damage"), Ok(FieldValue::F32(15.0)));
 assert_eq!(<BehaviorState as InspectField>::KIND, FieldKind::Enum);
 ```
 
-```compile_fail
+```
 use unbound_engine_core::Inspectable;
+use unbound_engine_core::inspect::FieldValue;
 
-#[derive(Inspectable)]
-struct BadTuple(f32, f32);
+#[derive(Debug, PartialEq, Inspectable)]
+struct TuplePair(
+    #[inspect(min = 0.0, max = 100.0, label = "Primary")] f32,
+    #[inspect(read_only)] f32,
+);
+
+assert_eq!(TuplePair::fields().len(), 2);
+let mut pair = TuplePair(12.5, 4.0);
+assert_eq!(pair.get_field("0"), Ok(FieldValue::F32(12.5)));
+pair.set_field("0", FieldValue::F32(25.0))
+    .expect("tuple field update should succeed");
+assert_eq!(pair, TuplePair(25.0, 4.0));
+assert!(pair.set_field("1", FieldValue::F32(9.0)).is_err());
 ```
 
 ```compile_fail
