@@ -40,6 +40,7 @@ mod mod_sandbox_attestation_cli;
 mod mod_sandbox_attestation_delta_patch_store_cli;
 mod mod_sandbox_audit_cli;
 mod mod_sandbox_quota_delta_patch_store_cli;
+mod mod_save_policy_cli;
 mod narrative_checkpoint_cli;
 mod narrative_dialogue_delta_patch_store_cli;
 mod narrative_dialogue_state_cli;
