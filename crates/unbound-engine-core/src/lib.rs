@@ -3,6 +3,7 @@ pub mod behavior_tree;
 pub mod blackboard;
 pub mod commands;
 pub mod contracts;
+pub mod det_hash;
 pub mod dirty;
 pub mod ecs;
 pub mod events;
@@ -43,6 +44,7 @@ pub use commands::{
     CommandFlushReport, CommandKind, CommandSequence, WorldCommandQueue, WorldCommandStats,
 };
 pub use contracts::{CameraTarget, InputState};
+pub use det_hash::DeterministicHash;
 pub use dirty::{DirtyDomain, DirtySet};
 pub use ecs::{
     Bundle, CommandBuffer, Component, ComponentError, DynamicBundle, EcsError, Entity,
