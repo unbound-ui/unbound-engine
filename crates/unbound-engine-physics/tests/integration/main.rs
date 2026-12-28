@@ -10,6 +10,7 @@ mod fracture_debris_budget;
 mod fracture_impulse_threshold_breaker;
 mod grapple_tether_constraint_solver_tests;
 mod hardening_determinism;
+mod hinge_door_latch_torque_solver;
 mod kcc_locomotion;
 mod perf_zero_alloc;
 mod projectile_ballistics_stepper;
