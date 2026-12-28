@@ -1,5 +1,6 @@
 pub mod additive_blend_mask;
 pub mod anim_blend_layer_weight_governor;
+pub mod anim_event_marker_window_evaluator;
 pub mod anim_root_motion_step_accumulator;
 pub mod blend_tree;
 pub mod clip;
@@ -53,6 +54,15 @@ pub use anim_blend_layer_weight_governor::{
     BlendLayerKind, BlendLayerSpec, BlendLayerState, BlendLayerWeightSnapshot,
     BlendTransitionCurve, BlendTransitionPolicy, WeightNormalizationMode,
     evaluate_transition_curve_bps, lerp_weight_bps,
+};
+pub use anim_event_marker_window_evaluator::{
+    ANIM_EVENT_MARKER_WINDOW_EVALUATOR_HASH_DOMAIN, AnimEventMarkerWindowEvaluator,
+    EVENT_WINDOW_DEFAULT_MAX_CLIPS, EVENT_WINDOW_DEFAULT_MAX_LOOPS_PER_STEP,
+    EVENT_WINDOW_DEFAULT_MAX_MARKERS_PER_CLIP, EVENT_WINDOW_DEFAULT_MAX_TRACKS,
+    EVENT_WINDOW_WEIGHT_BPS_SCALE, EventClipId, EventClipSpec, EventEvalStepOutput, EventMarkerId,
+    EventMarkerKind, EventMarkerSpec, EventPlaybackDirection, EventPlaybackMode, EventTagId,
+    EventTrackConfig, EventTrackId, EventTrackState, EventTrackStep, EventTriggerPhase,
+    EventWindowEvaluatorConfig, EventWindowEvaluatorError, TriggeredAnimEvent,
 };
 pub use anim_root_motion_step_accumulator::{
     ANIM_ROOT_MOTION_STEP_ACCUMULATOR_HASH_DOMAIN, AnimRootMotionStepAccumulator,
