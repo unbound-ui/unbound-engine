@@ -18,6 +18,7 @@ pub mod hash;
 pub mod hierarchy;
 pub mod hitstop;
 pub mod inspect;
+pub mod loot_table_pity_roller;
 pub mod math;
 pub mod modifier;
 pub mod parallel;
@@ -120,6 +121,10 @@ pub use hitstop::{
 };
 pub use inspect::{
     FieldKind, FieldMeta, FieldValue, InspectError, InspectField, Inspectable, NumericRange,
+};
+pub use loot_table_pity_roller::{
+    LOOT_TABLE_PITY_ROLLER_HASH_DOMAIN, LootEntrySpec, LootItemId, LootRarityTier, LootRollError,
+    LootRollOutcome, LootTableId, LootTablePityRoller, PityRuleConfig,
 };
 pub use math::{
     EulerRot, GlobalTransform, Mat3, Mat4, PreviousTransform, Quat, Transform, Vec2, Vec3, Vec4,
