@@ -1,6 +1,7 @@
 pub mod accessibility_tree;
 pub mod anchor_layout;
 pub mod arbiter;
+pub mod damage_number_cluster;
 pub mod dialogue;
 pub mod floating_text;
 pub mod focus_navigation;
@@ -76,6 +77,16 @@ pub use anchor_layout::{
 pub use arbiter::{
     FrameInputSignals, HudRootContainer, InputRouteTarget, SwallowKey, UiInputArbiter,
     UiInputArbiterSnapshot, ViewportPassthroughScope,
+};
+pub use damage_number_cluster::{
+    ActiveDamageCluster, DAMAGE_NUMBER_CLUSTER_PIE_PARTICIPANT_NAME,
+    DAMAGE_NUMBER_CLUSTER_STATE_HASH_DOMAIN, DEFAULT_DAMAGE_CLUSTER_SIZE,
+    DEFAULT_DAMAGE_LIFETIME_TICKS, DEFAULT_DAMAGE_MAX_AVOIDANCE_ITERS,
+    DEFAULT_DAMAGE_MERGE_RADIUS_PX, DEFAULT_DAMAGE_MERGE_WINDOW_TICKS,
+    DEFAULT_DAMAGE_MIN_SPACING_PX, DEFAULT_DAMAGE_VIEWPORT_SIZE,
+    DEFAULT_MAX_ACTIVE_DAMAGE_CLUSTERS, DamageClusterConfig, DamageClusterError, DamageClusterId,
+    DamageClusterSubmitOutcome, DamageClusterTickReport, DamageEventInput, DamageKind,
+    DamageNumberClusterer, DamageTargetId,
 };
 pub use dialogue::{
     ActiveDialogueCursor, ChoiceLockPolicy, ChoiceOptionDef, DIALOGUE_SNAPSHOT_MAGIC,
