@@ -54,6 +54,7 @@ mod scene_diff_patch_hotreload;
 mod scene_prefab_override_streaming;
 mod scene_prefab_schema;
 mod schema_migration_and_recovery;
+mod settings_profile_override_stack;
 mod value_bridge;
 mod w5_autosave_recovery;
 mod world_chunk_wal;
