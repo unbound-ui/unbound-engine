@@ -15,6 +15,7 @@ pub mod reliable_ordered_channel;
 pub mod rollback_snapshot;
 pub mod rpc_rate_limiter;
 pub mod session;
+pub mod snapshot_priority_accumulator;
 pub mod snapshot_ring;
 pub mod transport;
 pub mod types;
@@ -160,6 +161,12 @@ pub use session::{
     MAX_TIME_SYNC_WINDOW_SIZE, MIN_TIME_SYNC_WINDOW_SIZE, NetEvent, RollbackRequest,
     RollbackSession, SessionStats, StallReason, TimeSyncConfig, TimeSyncEstimator, TimeSyncHint,
     TimeSyncSample, TimeSyncSampleVerdict, TimeSyncSnapshot,
+};
+pub use snapshot_priority_accumulator::{
+    DEFAULT_DIRTY_BOOST_BPS, DEFAULT_MAX_ACCUMULATED_SCORE, DEFAULT_STARVATION_TICKS,
+    EntityAccumulatorState, OversizePolicy, PRIORITY_BPS_SCALE, PacketSchedulePlan,
+    PeerAccumulatorStats, PriorityAccumulatorConfig, SNAPSHOT_PRIORITY_ACCUMULATOR_HASH_DOMAIN,
+    SnapshotPriorityAccumulator,
 };
 pub use snapshot_ring::{InputPredictor, RepeatLastConfirmedPredictor, RollbackSnapshotRing};
 pub use transport::{InMemoryNetSim, NetLinkProfile, NetSimStats, NetTransport};
