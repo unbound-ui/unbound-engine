@@ -62,6 +62,7 @@ pub mod subtitle_cue_scheduler;
 pub mod time_machine;
 pub mod toast;
 pub mod tooltip_anchor_placer;
+pub mod ui_modal_focus_trap_stack_guard;
 pub mod ui_notification_toast_rate_limiter;
 pub mod virtual_list;
 
@@ -959,6 +960,14 @@ pub use tooltip_anchor_placer::{
     TOOLTIP_ANCHOR_PLACER_PIE_PARTICIPANT_NAME, TOOLTIP_ANCHOR_PLACER_STATE_HASH_DOMAIN,
     TooltipAnchorPlacer, TooltipAnchorSpec, TooltipPlacement, TooltipTimingConfig,
     TooltipVisibilityState,
+};
+pub use ui_modal_focus_trap_stack_guard::{
+    DEFAULT_MODAL_FOCUS_TRAP_MAX_STACK_DEPTH, EmptyTrapDeadlockPolicy, FocusRequestDecision,
+    FocusStepDirection, FocusWidgetId, MAX_MODAL_FOCUS_TRAP_STACK_DEPTH, ModalFocusFallbackPolicy,
+    ModalFocusTrapConfig, ModalFocusTrapError, ModalFocusTrapEvent, ModalFocusTrapStats,
+    ModalFocusableWidget, ModalLayerId, ModalPreemptionPolicy, ModalPushDecision, ModalTrapFrame,
+    ModalTrapPriority, ModalTrapRequest, UI_MODAL_FOCUS_TRAP_STACK_GUARD_PIE_PARTICIPANT_NAME,
+    UI_MODAL_FOCUS_TRAP_STACK_GUARD_STATE_HASH_DOMAIN, UiModalFocusTrapStackGuard,
 };
 pub use ui_notification_toast_rate_limiter::{
     ActiveToastSlot, DEFAULT_TOAST_RATE_LIMITER_COOLDOWN_TICKS,
