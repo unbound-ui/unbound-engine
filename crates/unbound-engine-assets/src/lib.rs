@@ -1093,3 +1093,11 @@ pub use asset_hot_reload_dependency_graph_invalidator::{
     HotReloadInvalidationPlan, HotReloadInvalidatorConfig, HotReloadInvalidatorError,
     HotReloadTopologyLayer,
 };
+
+pub mod asset_lod_residency_pin_table;
+pub use asset_lod_residency_pin_table::{
+    ASSET_LOD_RESIDENCY_PIN_TABLE_STATE_HASH_DOMAIN, AssetLodResidencyBudgetConfig,
+    AssetLodResidencyPinTable, AssetLodResidencyStats, AssetLodResidencySummary,
+    BudgetEnforcementReport, LodLevelByteCost, LodRequestOutcome, LodResidencyAssetSpec,
+    LodResidencyDirective, LodResidencyPinError, LodResidencyReason,
+};
