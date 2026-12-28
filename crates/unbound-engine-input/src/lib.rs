@@ -13,6 +13,7 @@ pub mod motion_input;
 pub mod player_router;
 pub mod queue;
 pub mod remap_profile;
+pub mod remapping_solver;
 pub mod replay;
 pub mod replay_codec;
 pub mod replay_mod_fingerprint;
@@ -74,6 +75,13 @@ pub use queue::{
     ScriptedInputSource, TickDeviceObservation,
 };
 pub use remap_profile::{REMAP_PROFILE_SCHEMA_VERSION, RemapProfile};
+pub use remapping_solver::{
+    ArbitratedBinding, ConflictResolutionSuggestion, ConflictSeverity, ConflictSolverReport,
+    ContextArbitrationResult, ContextStackArbiter, ContextStackEntry, DEFAULT_REMAP_AUDIT_CAPACITY,
+    InputConflictSolver, InputRemappingSolver, RebindOutcome, RebindSimulationReport,
+    RemapAuditAction, RemapAuditEntry, RemapConflictDiagnostic, RemapConflictKind,
+    RemapConflictPolicy, RemapRequest, ShadowReason, ShadowedBinding,
+};
 pub use replay::{
     DEFAULT_INPUT_WINDOW_PRE_TICKS, DEFAULT_REPRO_POST_TICKS, DEFAULT_REPRO_PRE_TICKS,
     DivergenceBracket, ExactTickDivergence, REPLAY_FORMAT_VERSION, REPLAY_FORMAT_VERSION_V1,
