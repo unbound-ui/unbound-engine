@@ -11,6 +11,7 @@ pub mod device;
 pub mod error;
 pub mod frame_injector;
 pub mod gamepad;
+pub mod gesture_radial_swipe_classifier;
 pub mod gesture_recognizer;
 pub mod haptics;
 pub mod haptics_scheduler;
@@ -90,6 +91,12 @@ pub use frame_injector::{
 #[cfg(feature = "gamepad")]
 pub use gamepad::GilrsBackend;
 pub use gamepad::{GamepadBackend, NullGamepadBackend, RumbleHandle, RumbleSpec};
+pub use gesture_radial_swipe_classifier::{
+    GESTURE_RADIAL_SWIPE_CLASSIFIER_HASH_DOMAIN, GestureRadialSwipeClassifier, RadialSectorLayout,
+    RadialSwipeCancelReason, RadialSwipeConfig, RadialSwipeError, RadialSwipeEvent,
+    RadialSwipePhase, RadialSwipeSample, RadialSwipeSector, SWIPE_PERMILLE_SCALE, SwipeChannelId,
+    classify_radial_sector, isqrt_u128,
+};
 pub use gesture_recognizer::{
     DEFAULT_CHORD_WINDOW_TICKS, DEFAULT_DOUBLE_TAP_WINDOW_TICKS, DEFAULT_FLICK_COOLDOWN_TICKS,
     DEFAULT_FLICK_DEADZONE, DEFAULT_FLICK_MIN_MAGNITUDE, DEFAULT_FLICK_MIN_SPEED_PER_TICK,
