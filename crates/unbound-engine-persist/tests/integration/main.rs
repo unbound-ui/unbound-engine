@@ -50,6 +50,7 @@ mod save_index_and_lock_t1;
 mod save_index_and_migrate_t2;
 mod save_integrity_repair;
 mod save_schema_migration;
+mod save_slot_quarantine_ledger_tests;
 mod scene_diff_patch_hotreload;
 mod scene_prefab_override_streaming;
 mod scene_prefab_schema;

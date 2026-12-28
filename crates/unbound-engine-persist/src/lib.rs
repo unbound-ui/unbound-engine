@@ -55,6 +55,7 @@ pub mod save_compression_ledger;
 pub mod save_delta_checkpoint;
 pub mod save_integrity_repair;
 pub mod save_schema_migration;
+pub mod save_slot_quarantine_ledger;
 pub mod scene;
 pub mod scene_patch;
 pub mod scene_scope;
@@ -1486,6 +1487,11 @@ pub use save_schema_migration::{
     SchemaSpec, UnknownFieldPolicy, UpgradeFaultPoint, UpgradePhase, apply_compatibility_policy,
     check_pie_write_compatibility, deserialize_schema_document, migrate_document_with_policy,
     serialize_canonical_lf, verify_canonical_lf, verify_dual_run_migration_determinism,
+};
+pub use save_slot_quarantine_ledger::{
+    BackupCandidate, BackupGenId, CorruptionReason, QuarantineConfig, QuarantineRecord,
+    RecoveryPlan, SAVE_SLOT_QUARANTINE_LEDGER_STATE_DOMAIN, SaveSlotId, SaveSlotQuarantineLedger,
+    SlotHealthState,
 };
 pub use scene::{
     ComponentData, ComponentOverride, FieldOverride, MAX_PREFAB_INHERITANCE_DEPTH, NodeOverride,
