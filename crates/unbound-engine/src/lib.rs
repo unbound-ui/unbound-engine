@@ -25,6 +25,7 @@ pub mod mod_sandbox_attestation_runtime_bridge;
 pub mod mod_sandbox_runtime_bridge;
 pub mod narrative_dialogue_delta_patch_runtime_bridge;
 pub mod narrative_media_delta_patch_runtime_bridge;
+pub mod narrative_quest_delta_patch_runtime_bridge;
 pub mod narrative_runtime_bridge;
 pub mod net_bridge;
 pub mod pie;
@@ -435,6 +436,25 @@ pub use narrative_media_delta_patch_runtime_bridge::{
     NarrativeMediaDeltaStoreLoadMode, NarrativeMediaDeltaTxHistoryEntry, NarrativeMediaDeltaTxKind,
     NarrativeMediaDeltaTxOutcome, NarrativeMediaDeltaTxStatus,
 };
+pub use narrative_quest_delta_patch_runtime_bridge::{
+    DEFAULT_MAX_NARRATIVE_QUEST_DELTA_DIAGNOSTICS_LEN,
+    DEFAULT_MAX_NARRATIVE_QUEST_DELTA_EVENTS_LEN, DEFAULT_MAX_NARRATIVE_QUEST_DELTA_HISTORY_LEN,
+    DEFAULT_MAX_NARRATIVE_QUEST_DELTA_ROLLBACK_STACK_LEN,
+    NARRATIVE_QUEST_DELTA_BRIDGE_PARTICIPANT_NAME, NARRATIVE_QUEST_DELTA_BRIDGE_SCHEMA_VERSION,
+    NARRATIVE_QUEST_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_BRIDGE_TX_DIGEST_DOMAIN, NarrativeQuestDeltaAuditGatePolicy,
+    NarrativeQuestDeltaBridgeError, NarrativeQuestDeltaDiagnosticSeverity,
+    NarrativeQuestDeltaEventKind, NarrativeQuestDeltaGateDecision, NarrativeQuestDeltaGateVerdict,
+    NarrativeQuestDeltaHotSwapFault, NarrativeQuestDeltaHotSwapOutcome,
+    NarrativeQuestDeltaPatchRuntimeBridge, NarrativeQuestDeltaPersistRequest,
+    NarrativeQuestDeltaPreviewOutcome, NarrativeQuestDeltaReplayOutcome,
+    NarrativeQuestDeltaRollbackOutcome, NarrativeQuestDeltaRuntimeDiagnostic,
+    NarrativeQuestDeltaRuntimeDiagnosticCode, NarrativeQuestDeltaRuntimeEvent,
+    NarrativeQuestDeltaRuntimePolicy, NarrativeQuestDeltaRuntimeSnapshot,
+    NarrativeQuestDeltaStatusSummary, NarrativeQuestDeltaStoreLoadMode,
+    NarrativeQuestDeltaStoreLoadOutcome, NarrativeQuestDeltaTxRecord, NarrativeQuestDeltaTxStatus,
+};
 pub use narrative_runtime_bridge::{
     DEFAULT_MAX_NARRATIVE_HISTORY_LEN, NARRATIVE_BRIDGE_PARTICIPANT_NAME,
     NARRATIVE_BRIDGE_PROJECTION_DIGEST_DOMAIN, NARRATIVE_BRIDGE_SCHEMA_VERSION,
@@ -838,6 +858,27 @@ pub mod prelude {
         NarrativeMediaDeltaRuntimeSnapshot, NarrativeMediaDeltaRuntimeStats,
         NarrativeMediaDeltaStoreLoadMode, NarrativeMediaDeltaTxHistoryEntry,
         NarrativeMediaDeltaTxKind, NarrativeMediaDeltaTxOutcome, NarrativeMediaDeltaTxStatus,
+    };
+    pub use crate::narrative_quest_delta_patch_runtime_bridge::{
+        DEFAULT_MAX_NARRATIVE_QUEST_DELTA_DIAGNOSTICS_LEN,
+        DEFAULT_MAX_NARRATIVE_QUEST_DELTA_EVENTS_LEN,
+        DEFAULT_MAX_NARRATIVE_QUEST_DELTA_HISTORY_LEN,
+        DEFAULT_MAX_NARRATIVE_QUEST_DELTA_ROLLBACK_STACK_LEN,
+        NARRATIVE_QUEST_DELTA_BRIDGE_PARTICIPANT_NAME, NARRATIVE_QUEST_DELTA_BRIDGE_SCHEMA_VERSION,
+        NARRATIVE_QUEST_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        NARRATIVE_QUEST_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+        NARRATIVE_QUEST_DELTA_BRIDGE_TX_DIGEST_DOMAIN, NarrativeQuestDeltaAuditGatePolicy,
+        NarrativeQuestDeltaBridgeError, NarrativeQuestDeltaDiagnosticSeverity,
+        NarrativeQuestDeltaEventKind, NarrativeQuestDeltaGateDecision,
+        NarrativeQuestDeltaGateVerdict, NarrativeQuestDeltaHotSwapFault,
+        NarrativeQuestDeltaHotSwapOutcome, NarrativeQuestDeltaPatchRuntimeBridge,
+        NarrativeQuestDeltaPersistRequest, NarrativeQuestDeltaPreviewOutcome,
+        NarrativeQuestDeltaReplayOutcome, NarrativeQuestDeltaRollbackOutcome,
+        NarrativeQuestDeltaRuntimeDiagnostic, NarrativeQuestDeltaRuntimeDiagnosticCode,
+        NarrativeQuestDeltaRuntimeEvent, NarrativeQuestDeltaRuntimePolicy,
+        NarrativeQuestDeltaRuntimeSnapshot, NarrativeQuestDeltaStatusSummary,
+        NarrativeQuestDeltaStoreLoadMode, NarrativeQuestDeltaStoreLoadOutcome,
+        NarrativeQuestDeltaTxRecord, NarrativeQuestDeltaTxStatus,
     };
     pub use crate::narrative_runtime_bridge::{
         DEFAULT_MAX_NARRATIVE_HISTORY_LEN, NARRATIVE_BRIDGE_PARTICIPANT_NAME,
