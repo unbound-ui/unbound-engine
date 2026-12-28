@@ -3,6 +3,7 @@ mod adversarial_assets;
 mod asset_cook_cache;
 mod asset_gc_planner;
 mod asset_lod_tier_budget_planner;
+mod asset_mount_override_resolver;
 mod asset_pack_planner;
 mod asset_preload_manifest_planner;
 mod asset_refcount_pin_ledger;
