@@ -44,6 +44,7 @@ pub mod nav_bridge;
 pub mod projection;
 pub mod prompt_glyph;
 pub mod quest;
+pub mod rich_text_bidi;
 pub mod runtime;
 pub mod stack;
 pub mod time_machine;
@@ -811,6 +812,19 @@ pub use quest::{
     QuestGraphDef, QuestInstanceState, QuestObjectiveDef, QuestOutcome, QuestRuntime,
     QuestStageDef, QuestStageKind, QuestStatus, QuestTransitionDef, ResolvedObjectiveView,
     ResolvedQuestView, validate_identifier, validate_loc_key,
+};
+pub use rich_text_bidi::{
+    DEFAULT_RICH_TEXT_BOLD_EXTRA_UNITS, DEFAULT_RICH_TEXT_HIGHLIGHT_COLOR,
+    DEFAULT_RICH_TEXT_ICON_WIDTH_UNITS, DEFAULT_RICH_TEXT_LINE_HEIGHT_UNITS,
+    DEFAULT_RICH_TEXT_MAX_WIDTH_UNITS, DEFAULT_RICH_TEXT_NARROW_CHAR_UNITS,
+    DEFAULT_RICH_TEXT_RTL_CHAR_UNITS, DEFAULT_RICH_TEXT_WIDE_CHAR_UNITS,
+    MAX_RICH_TEXT_NESTING_DEPTH, ParsedRichText, RICH_TEXT_BIDI_HASH_DOMAIN,
+    RICH_TEXT_ICON_PLACEHOLDER_CHAR, RichTextAlignment, RichTextBidiRun, RichTextColor,
+    RichTextDeterminismCheck, RichTextDiagnostic, RichTextDiagnosticKind, RichTextHighlightRange,
+    RichTextHitSide, RichTextIconPlaceholder, RichTextLayout, RichTextLayoutConfig,
+    RichTextLayoutGlyph, RichTextLayoutLine, RichTextSelectionRect, RichTextSpan, RichTextStyle,
+    RichTextTagKind, RichTextVisualCursor, RichTextVisualHit, layout_parsed_rich_text,
+    layout_rich_text, parse_rich_text, verify_rich_text_layout_determinism,
 };
 pub use runtime::{
     UI_RENDER_EXTRACT_SYSTEM_ORDER, UI_UPDATE_SYSTEM_ORDER, UiPlugin, UiRuntime,
