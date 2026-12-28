@@ -3,6 +3,7 @@ pub mod delta_codec;
 pub mod desync_forensics;
 pub mod interest_management;
 pub mod lag_compensation;
+pub mod prediction_window;
 pub mod protocol;
 pub mod rollback_snapshot;
 pub mod session;
@@ -51,6 +52,18 @@ pub use lag_compensation::{
     LagRewindQuery, MAX_ALLOWED_REWIND_TICKS, MAX_HIT_VOLUME_RADIUS, MAX_LAG_HISTORY_CAPACITY,
     MAX_QUANTIZED_COORD, QuantizedRay, RAY_T_PPM_SCALE, ResolvedRewindTarget, RewindClampReason,
     interpolate_hit_volume_shape, lerp_i64_bps, lerp_quantized_position, lerp_u64_bps,
+};
+pub use prediction_window::{
+    DEFAULT_ADVANTAGE_EWMA_ALPHA_PPM, DEFAULT_DECREASE_HOLD_TICKS, DEFAULT_DECREASE_HYSTERESIS_US,
+    DEFAULT_FAST_FORWARD_ADVANTAGE_THRESHOLD_MILLI, DEFAULT_HOLD_ADVANTAGE_THRESHOLD_MILLI,
+    DEFAULT_INCREASE_HOLD_TICKS, DEFAULT_INCREASE_HYSTERESIS_US, DEFAULT_MAX_PREDICTION_FRAMES,
+    DEFAULT_MAX_TRACKED_PEERS, DEFAULT_PACING_COOLDOWN_TICKS, DEFAULT_PREDICTION_TICK_DURATION_US,
+    DEFAULT_PREDICTION_WINDOW_SIZE, FRAME_ADVANTAGE_MILLI_SCALE, MAX_ALLOWED_FRAME_ADVANTAGE,
+    MAX_ALLOWED_JITTER_US, MAX_ALLOWED_PREDICTION_FRAMES, MAX_ALLOWED_PREDICTION_TICK_DURATION_US,
+    MAX_ALLOWED_RTT_US, MAX_PREDICTION_WINDOW_SIZE, MAX_TRACKED_PEERS, MIN_PREDICTION_WINDOW_SIZE,
+    PREDICTION_WINDOW_HASH_DOMAIN, PacingAction, PeerSyncSample, PeerWindowTelemetry,
+    PredictionWindowConfig, PredictionWindowController, PredictionWindowError,
+    PredictionWindowTelemetry, TickPacingDecision,
 };
 pub use protocol::{
     ChecksumHeartbeat, InputAckEntry, LayeredChecksumExchange, NetPacket, RedundantInputPacket,
