@@ -1,5 +1,6 @@
 mod acoustic_portal;
 mod ambient_zone_crossfader;
+mod combat_mix_intensity_governor_tests;
 mod dialogue_priority_queue;
 mod doppler_emitter;
 mod dsp_biquad_chain;
