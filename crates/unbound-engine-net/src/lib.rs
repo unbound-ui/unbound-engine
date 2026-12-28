@@ -9,6 +9,7 @@ pub mod interest_management;
 pub mod jitter_buffer;
 pub mod lag_compensation;
 pub mod matchmaking_lobby_readiness_fsm;
+pub mod net_state_reconciliation_drift_meter;
 pub mod packet_fragment_reassembler;
 pub mod packet_pacing_burst_scheduler;
 pub mod peer_heartbeat_timeout_monitor;
@@ -114,6 +115,16 @@ pub use lag_compensation::{
 pub use matchmaking_lobby_readiness_fsm::{
     LobbyConfig, LobbyError, LobbyMember, LobbyPeerId, LobbyPhase,
     MATCHMAKING_LOBBY_READINESS_FSM_HASH_DOMAIN, MatchmakingLobbyReadinessFsm,
+};
+pub use net_state_reconciliation_drift_meter::{
+    DEFAULT_CONSECUTIVE_CORRECTION_ALERT_THRESHOLD, DEFAULT_DRIFT_WINDOW_SIZE,
+    DEFAULT_HARD_SNAP_THRESHOLD_MM, DEFAULT_IGNORE_THRESHOLD_MM, DEFAULT_MAX_SMOOTH_STEP_MM,
+    DEFAULT_MAX_TRACKED_DRIFT_ENTITIES, DEFAULT_MIN_SMOOTH_STEP_MM, DEFAULT_SMOOTH_BLEND_PERMILLE,
+    DEFAULT_VELOCITY_WEIGHT_PERMILLE, DRIFT_PERMILLE_SCALE, DriftMeterConfig, DriftMeterError,
+    DriftMeterGlobalTelemetry, DriftMetrics, EntityDriftTelemetry, EntityKinematicState,
+    MAX_ALLOWED_DRIFT_WINDOW_SIZE, MAX_ALLOWED_TRACKED_DRIFT_ENTITIES,
+    NET_STATE_RECONCILIATION_DRIFT_METER_HASH_DOMAIN, NetStateReconciliationDriftMeter,
+    ReconciliationDecision, ReconciliationPolicy, ReconciliationSample,
 };
 pub use packet_fragment_reassembler::{
     DEFAULT_MAX_FRAGMENT_PAYLOAD_BYTES, DEFAULT_MAX_FRAGMENTS_PER_MESSAGE,
