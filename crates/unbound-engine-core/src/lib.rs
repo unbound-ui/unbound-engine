@@ -1,3 +1,4 @@
+pub mod aggro_threat_table;
 pub mod app;
 pub mod behavior_tree;
 pub mod blackboard;
@@ -38,6 +39,12 @@ pub mod time_scale_scheduler;
 pub mod timer;
 pub mod utility_scorer;
 
+pub use aggro_threat_table::{
+    AGGRO_BPS_BASE, AGGRO_THREAT_TABLE_HASH_DOMAIN, AggroConfig, AggroDecision, AggroEntry,
+    AggroOwnerId, AggroRangeBand, AggroTargetId, AggroThreatTable, DEFAULT_DECAY_PER_TICK_BPS,
+    DEFAULT_MAX_TARGETS_PER_OWNER, DEFAULT_MELEE_OT_THRESHOLD_BPS, DEFAULT_MIN_THREAT_FLOOR,
+    DEFAULT_RANGED_OT_THRESHOLD_BPS, DEFAULT_TAUNT_BONUS_BPS, TauntOverride,
+};
 pub use app::{
     DuplicateSystemDiagnostic, EngineApp, FrameReport, Plugin, ScheduleDiagnostics, Stage, System,
     SystemContext, SystemDescriptor,
