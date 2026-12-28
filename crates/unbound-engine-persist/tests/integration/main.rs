@@ -18,6 +18,7 @@ mod i18n_variant_delta_patch_store;
 mod i18n_variant_store;
 mod mod_capability_policy_patch_store;
 mod mod_dependency_lock_patch_store;
+mod mod_hot_reload_plan_delta_patch_store;
 mod mod_i18n_overlay_delta_patch_store;
 mod mod_load_order_delta_patch_store;
 mod mod_lockfile_store;
