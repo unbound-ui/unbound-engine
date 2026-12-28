@@ -9,6 +9,7 @@ pub mod interest_management;
 pub mod jitter_buffer;
 pub mod lag_compensation;
 pub mod matchmaking_lobby_readiness_fsm;
+pub mod net_client_prediction_input_ack_trimmer;
 pub mod net_interest_grid_relevance_culler;
 pub mod net_snapshot_delta_ack_window_tracker;
 pub mod net_state_reconciliation_drift_meter;
@@ -117,6 +118,17 @@ pub use lag_compensation::{
 pub use matchmaking_lobby_readiness_fsm::{
     LobbyConfig, LobbyError, LobbyMember, LobbyPeerId, LobbyPhase,
     MATCHMAKING_LOBBY_READINESS_FSM_HASH_DOMAIN, MatchmakingLobbyReadinessFsm,
+};
+pub use net_client_prediction_input_ack_trimmer::{
+    AckTrimDisposition, AckTrimOutcome, DEFAULT_INPUT_ACK_MAX_ENTITIES,
+    DEFAULT_MAX_SINGLE_INPUT_BYTES, DEFAULT_MAX_TOTAL_UNACKED_BYTES,
+    DEFAULT_MAX_UNACKED_BYTES_PER_ENTITY, DEFAULT_MAX_UNACKED_INPUTS_PER_ENTITY,
+    EntityInputBufferSnapshot, EvictedInputRecord, InputAckTrimmerConfig, InputAckTrimmerError,
+    InputAckTrimmerGlobalTelemetry, InputEnqueueOutcome, InputEvictionReason,
+    MAX_ALLOWED_INPUT_ACK_ENTITIES, MAX_ALLOWED_SINGLE_INPUT_BYTES,
+    MAX_ALLOWED_TOTAL_UNACKED_BYTES, MAX_ALLOWED_UNACKED_BYTES_PER_ENTITY,
+    MAX_ALLOWED_UNACKED_INPUTS_PER_ENTITY, NET_CLIENT_PREDICTION_INPUT_ACK_TRIMMER_HASH_DOMAIN,
+    NetClientPredictionInputAckTrimmer, PredictedInputEntry, PredictionEntityId,
 };
 pub use net_interest_grid_relevance_culler::{
     CullReason, CulledEntityRecord, CullerGlobalDiagnostics, DEFAULT_CULLER_ALWAYS_RELEVANT_BONUS,
