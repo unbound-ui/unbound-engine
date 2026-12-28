@@ -3767,10 +3767,14 @@ fn hash_graph_record(hasher: &mut blake3::Hasher, graph: &NarrativeDialogueDelta
 }
 
 fn sync_file_path(path: &Path) -> Result<(), NarrativeDialogueDeltaPatchStoreError> {
-    let file = fs::File::open(path).map_err(|err| NarrativeDialogueDeltaPatchStoreError::Io {
-        action: "open_for_sync",
-        detail: err.to_string(),
-    })?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|err| NarrativeDialogueDeltaPatchStoreError::Io {
+            action: "open_for_sync",
+            detail: err.to_string(),
+        })?;
     file.sync_all()
         .map_err(|err| NarrativeDialogueDeltaPatchStoreError::Io {
             action: "sync_file",

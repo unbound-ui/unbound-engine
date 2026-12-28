@@ -502,7 +502,7 @@ fn virtual_mount_stack_multi_priority_override_switching_and_snapshot_determinis
         .expect("dlc wins");
     assert_eq!(resolved.mount_id, "dlc:expansion");
     assert_eq!(resolved.bytes, b"dlc-game");
-    assert!(MOUNT_PRIORITY_DLC > MOUNT_PRIORITY_BASE);
+    const { assert!(MOUNT_PRIORITY_DLC > MOUNT_PRIORITY_BASE) };
 }
 
 #[test]

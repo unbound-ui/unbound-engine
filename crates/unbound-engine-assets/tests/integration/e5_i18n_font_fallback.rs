@@ -183,8 +183,10 @@ fn coverage_audit_detects_tofu_missing_glyphs_and_severity_tiers() {
     assert!(clean_report.missing_glyphs.is_empty());
 
     // 2. Minor missing glyph in non-critical key below threshold => Warning.
-    let mut warn_options = FontAuditOptions::default();
-    warn_options.critical_missing_ratio_bps = 2000; // 20%
+    let warn_options = FontAuditOptions {
+        critical_missing_ratio_bps: 2000, // 20%
+        ..Default::default()
+    };
     let warn_report = registry
         .audit_entries(
             "en-US",
@@ -323,8 +325,10 @@ fn integration_with_mod_i18n_overlay_snapshot_and_placeholder_stripping() {
     let snapshot = merge_mod_i18n_overlays(&base, &[overlay], &I18nMergeOptions::default())
         .expect("merge i18n snapshot");
 
-    let mut options = FontAuditOptions::default();
-    options.strip_named_placeholders = true;
+    let options = FontAuditOptions {
+        strip_named_placeholders: true,
+        ..Default::default()
+    };
     let report = registry
         .audit_overlay_snapshot("zh-Hans-CN", &snapshot, &options)
         .expect("audit overlay snapshot");

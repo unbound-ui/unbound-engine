@@ -152,7 +152,8 @@ fn build_diamond_world() -> (
         .mount_memory("base", MOUNT_PRIORITY_BASE, base)
         .expect("mount base");
 
-    let mount_specs: &[(&str, i32, &[(&str, &[u8])])] = &[
+    type MountSpec<'a> = (&'a str, i32, &'a [(&'a str, &'a [u8])]);
+    let mount_specs: &[MountSpec<'_>] = &[
         ("mod:ui_skin", MOUNT_PRIORITY_MOD + 5, standalone_files),
         ("mod:core_base", MOUNT_PRIORITY_MOD + 10, core_files),
         ("mod:gameplay_pack", MOUNT_PRIORITY_MOD + 20, gameplay_files),
@@ -166,7 +167,7 @@ fn build_diamond_world() -> (
     for (mount_id, priority, files) in mount_specs {
         let mut mount = MemoryMount::new();
         for (path, bytes) in *files {
-            mount.insert(*path, bytes.to_vec()).expect("insert asset");
+            mount.insert(path, bytes.to_vec()).expect("insert asset");
         }
         stack
             .mount_memory(*mount_id, *priority, mount)
