@@ -52,6 +52,7 @@ pub mod prefab_merge;
 pub mod prefab_override;
 pub mod save;
 pub mod save_atomic_staging_ledger;
+pub mod save_branch_lineage_tracker;
 pub mod save_compression_ledger;
 pub mod save_delta_checkpoint;
 pub mod save_integrity_repair;
@@ -1457,6 +1458,10 @@ pub use save_atomic_staging_ledger::{
     CommittedSlotRecord, RecoveryAction, RecoveryAuditRecord, RecoveryPolicy,
     SAVE_ATOMIC_STAGING_LEDGER_STATE_DOMAIN, SAVE_ATOMIC_STAGING_RECOVERY_PLAN_DOMAIN,
     SaveAtomicStagingLedger, StagingEntry, StagingError, StagingPhase, StagingTxId,
+};
+pub use save_branch_lineage_tracker::{
+    LineageError, LineagePruneReport, SAVE_BRANCH_LINEAGE_TRACKER_STATE_DOMAIN, SaveBranchId,
+    SaveBranchLineageTracker, SaveLineageNode, SaveNodeId,
 };
 pub use save_compression_ledger::{
     ChunkDigest, CompressedChunkRecord, CompressionCodec, CompressionLedgerConfig,
