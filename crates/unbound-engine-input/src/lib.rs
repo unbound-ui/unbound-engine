@@ -1,5 +1,6 @@
 pub mod accessibility;
 pub mod action_map;
+pub mod analog_deadzone_calibrator;
 pub mod chord_sequence_matcher;
 pub mod combo;
 pub mod conflict_matrix;
@@ -32,6 +33,14 @@ pub use action_map::{
     ActionBinding, ActionKind, ActionMap, ActionRebindProfile, BindingConflict, BindingOverride,
     BindingPatch, BindingSource, DigitalBinding, InputContext, InputContextId, InputContextStack,
     PhysicalInput,
+};
+pub use analog_deadzone_calibrator::{
+    ANALOG_DEADZONE_CALIBRATOR_HASH_DOMAIN, AnalogDeadzoneCalibrator, BPS_SCALE,
+    CalibratedStickOutput, DEFAULT_AXIS_FULL_SCALE, DEFAULT_DRIFT_MIN_SAMPLES,
+    DEFAULT_DRIFT_STATIONARY_THRESHOLD, DeadzoneShape as CalibratorDeadzoneShape, DriftWindow,
+    MAX_CALIBRATED_STICKS, MAX_CURVE_KNOTS, MAX_DRIFT_SAMPLES,
+    ResponseCurve as CalibratorResponseCurve, StickCalibrationError, StickCalibrationProfile,
+    isqrt_u64,
 };
 pub use chord_sequence_matcher::{
     CHORD_SEQUENCE_MATCHER_HASH_DOMAIN, ChordBinding, ChordEvent, ChordId, ChordKey,

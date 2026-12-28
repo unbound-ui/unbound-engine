@@ -1,4 +1,5 @@
 mod accessibility_replay_codec;
+mod analog_deadzone_calibrator;
 mod boundary_and_determinism_stress;
 mod chord_rebind_focus;
 mod chord_sequence_matcher;
