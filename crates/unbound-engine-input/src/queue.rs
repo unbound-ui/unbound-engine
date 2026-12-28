@@ -443,10 +443,10 @@ impl PendingInputQueue {
                                 *existing = incoming;
                             }
                         }
-                        (ActionValue::Axis2D(existing), ActionValue::Axis2D(incoming)) => {
-                            if incoming.length_squared() > existing.length_squared() {
-                                *existing = incoming;
-                            }
+                        (ActionValue::Axis2D(existing), ActionValue::Axis2D(incoming))
+                            if incoming.length_squared() > existing.length_squared() =>
+                        {
+                            *existing = incoming;
                         }
                         _ => {}
                     }

@@ -190,6 +190,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::I18nLocalePrefStoreVerifyFailed { report, .. }
         | HubError::I18nLocalePrefStoreAuditViolation { report, .. }
         | HubError::I18nLocalePrefStoreIoOrFormatError { report, .. }
+        | HubError::ModSavePolicyBlocked { report, .. }
+        | HubError::ModSavePolicyDegradedOrInvalid { report, .. }
+        | HubError::ModSavePolicyIoOrFormatError { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
