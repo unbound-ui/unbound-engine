@@ -9,6 +9,7 @@ pub mod interest_management;
 pub mod jitter_buffer;
 pub mod lag_compensation;
 pub mod matchmaking_lobby_readiness_fsm;
+pub mod net_interest_grid_relevance_culler;
 pub mod net_state_reconciliation_drift_meter;
 pub mod packet_fragment_reassembler;
 pub mod packet_pacing_burst_scheduler;
@@ -115,6 +116,19 @@ pub use lag_compensation::{
 pub use matchmaking_lobby_readiness_fsm::{
     LobbyConfig, LobbyError, LobbyMember, LobbyPeerId, LobbyPhase,
     MATCHMAKING_LOBBY_READINESS_FSM_HASH_DOMAIN, MatchmakingLobbyReadinessFsm,
+};
+pub use net_interest_grid_relevance_culler::{
+    CullReason, CulledEntityRecord, CullerGlobalDiagnostics, DEFAULT_CULLER_ALWAYS_RELEVANT_BONUS,
+    DEFAULT_CULLER_CELL_SIZE, DEFAULT_CULLER_DIRTY_BONUS, DEFAULT_CULLER_DISTANCE_PENALTY_PER_UNIT,
+    DEFAULT_CULLER_MAX_ENTITIES, DEFAULT_CULLER_MAX_ENTITIES_PER_TICK,
+    DEFAULT_CULLER_MAX_OBSERVERS, DEFAULT_CULLER_MAX_STARVATION_TICKS,
+    DEFAULT_CULLER_PRIORITY_WEIGHT, DEFAULT_CULLER_STARVATION_BONUS_PER_TICK,
+    DEFAULT_CULLER_STARVATION_PROMOTE_TICKS, EntityRelevanceDiagnostic, GridDistanceMetrics,
+    InterestGridCoord, InterestObserverId, InterestObserverSpec, MAX_ALLOWED_CULLER_ENTITIES,
+    MAX_ALLOWED_CULLER_OBSERVERS, NET_INTEREST_GRID_RELEVANCE_CULLER_HASH_DOMAIN,
+    NetInterestGridRelevanceCuller, ObserverCullDiagnostics, ObserverCullPlan,
+    RelevanceCullerConfig, RelevanceCullerError, RelevanceDistanceMetric, ReplicableEntitySpec,
+    SelectedReplicationEntry, TickCullBatch,
 };
 pub use net_state_reconciliation_drift_meter::{
     DEFAULT_CONSECUTIVE_CORRECTION_ALERT_THRESHOLD, DEFAULT_DRIFT_WINDOW_SIZE,
