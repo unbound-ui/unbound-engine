@@ -46,6 +46,7 @@ mod prefab_merge;
 mod save_delta_checkpoint;
 mod save_index_and_lock_t1;
 mod save_index_and_migrate_t2;
+mod save_integrity_repair;
 mod save_schema_migration;
 mod scene_diff_patch_hotreload;
 mod scene_prefab_override_streaming;
