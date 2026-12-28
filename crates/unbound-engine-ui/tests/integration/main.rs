@@ -47,6 +47,7 @@ mod perf_zero_alloc_and_determinism;
 mod pie_viewport_passthrough;
 mod radial_cooldown_sweep_tracker_tests;
 mod radial_wheel_controller;
+mod radial_wheel_menu_sector_selector;
 mod rich_text_bidi;
 mod segmented_health_shield_bar_animator_tests;
 mod subtitle_cue_scheduler;

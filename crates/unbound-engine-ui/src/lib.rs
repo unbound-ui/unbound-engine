@@ -53,6 +53,7 @@ pub mod prompt_glyph;
 pub mod quest;
 pub mod radial_cooldown_sweep_tracker;
 pub mod radial_wheel_controller;
+pub mod radial_wheel_menu_sector_selector;
 pub mod rich_text_bidi;
 pub mod runtime;
 pub mod segmented_health_shield_bar_animator;
@@ -891,6 +892,17 @@ pub use radial_wheel_controller::{
     RadialDisabledSlotPolicy, RadialEvent, RadialInput, RadialSlotId, RadialSlotSpec,
     RadialWheelConfig, RadialWheelController, RadialWheelError, clamp_hysteresis_deg,
     normalize_angle_deg, shortest_angular_distance_deg,
+};
+pub use radial_wheel_menu_sector_selector::{
+    DEFAULT_DEADZONE_ENTER_PERMILLE, DEFAULT_DEADZONE_EXIT_PERMILLE,
+    DEFAULT_SECTOR_HYSTERESIS_MDEG, DEFAULT_START_OFFSET_MDEG, MAX_WHEEL_SECTOR_COUNT,
+    MAX_WHEEL_SUBMENU_DEPTH, MIN_WHEEL_SECTOR_COUNT,
+    RADIAL_WHEEL_SECTOR_SELECTOR_PIE_PARTICIPANT_NAME,
+    RADIAL_WHEEL_SECTOR_SELECTOR_STATE_HASH_DOMAIN, RadialWheelMenuSectorSelector,
+    WHEEL_FULL_CIRCLE_MDEG, WHEEL_HALF_CIRCLE_MDEG, WheelMenuId, WheelQuickBindKey,
+    WheelSectorEvent, WheelSectorId, WheelSectorInput, WheelSectorSelectorConfig,
+    WheelSectorSelectorError, WheelSectorSlot, normalize_wheel_angle_mdeg,
+    radial_sector_atan2_mdeg, resolve_sector_with_hysteresis, shortest_wheel_angle_diff_mdeg,
 };
 pub use rich_text_bidi::{
     DEFAULT_RICH_TEXT_BOLD_EXTRA_UNITS, DEFAULT_RICH_TEXT_HIGHLIGHT_COLOR,
