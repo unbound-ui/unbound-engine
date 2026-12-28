@@ -6,6 +6,7 @@ mod fracture_debris_budget;
 mod hardening_determinism;
 mod kcc_locomotion;
 mod perf_zero_alloc;
+mod projectile_ballistics_stepper;
 mod soft_body_chain;
 mod spatial_kcc_stress;
 mod vehicle_raycast_suspension;
