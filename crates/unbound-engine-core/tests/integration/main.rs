@@ -7,6 +7,7 @@ mod e3_scene_stack;
 mod e5_profiler_flamegraph;
 mod ecs_determinism_stress;
 mod schedule_conditions_tests;
+mod spatial_event_bus;
 mod state_schedule;
 mod time_machine;
 mod time_scale_scheduler;

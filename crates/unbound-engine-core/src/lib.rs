@@ -28,6 +28,7 @@ pub mod scene;
 pub mod schedule_conditions;
 pub mod schedule_dag;
 pub mod spatial;
+pub mod spatial_event_bus;
 pub mod state_schedule;
 pub mod time;
 pub mod time_machine;
@@ -145,6 +146,13 @@ pub use schedule_dag::{
 pub use spatial::{
     CircleBody, SpatialHashGrid, SpatialHashGrid2D, SpatialHashGrid3D, resolve_circle_overlap,
     segment_circle_hit, solve_circle_separations, solve_circle_separations_with_scratch,
+};
+pub use spatial_event_bus::{
+    CellCoord3, DEFAULT_MAX_BROADCAST_RADIUS, DEFAULT_MAX_DISPATCHES_PER_TICK,
+    DEFAULT_MAX_PENDING_EVENTS, SPATIAL_EVENT_BUS_HASH_DOMAIN, SpatialBusConfig,
+    SpatialDispatchRecord, SpatialDistanceMetric, SpatialEventBus, SpatialEventBusError,
+    SpatialEventEnvelope, SpatialFlushReport, SpatialSubscriberId, SpatialSubscription,
+    SpatialTopicId, clamp_signed_radius,
 };
 pub use state_schedule::{
     DEFAULT_MAX_TRANSITION_CHAIN_DEPTH, StateDefinition, StateFrameSchedulePlan, StateId,
