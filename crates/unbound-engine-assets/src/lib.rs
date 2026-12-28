@@ -1003,3 +1003,14 @@ pub use asset_cook_cache::{
     CookBuildStep, CookCacheEntry, CookGcCandidate, CookGcCandidateReason, CookGcPlan,
     CookGcPolicy, CookInvalidationReason, CookRecipeKey, MAX_ASSET_COOK_CACHE_PAYLOAD_BYTES,
 };
+
+pub mod asset_pack_planner;
+pub use asset_pack_planner::{
+    ASSET_PACK_CHUNK_HASH_DOMAIN, ASSET_PACK_DIFF_HASH_DOMAIN, ASSET_PACK_MANIFEST_HASH_DOMAIN,
+    ASSET_PACK_PLANNER_SCHEMA_VERSION, ASSET_PACK_PLANNER_STATE_HASH_DOMAIN, AssetChunkEntry,
+    AssetChunkManifest, AssetChunkOverride, AssetDiffEntry, AssetDiffKind, AssetPackConfig,
+    AssetPackDiffPlan, AssetPackPlanner, AssetPackPlannerError, AssetPackPlannerSnapshot,
+    AssetSplitPart, ChunkAssetRecord, ChunkDiffEntry, ChunkDiffKind, DEFAULT_BASE_CHUNK_ID,
+    DEFAULT_MAX_CHUNK_BYTES, DEFAULT_SHARED_PROMOTION_THRESHOLD, LevelRootInput,
+    MAX_ASSET_PACK_PAYLOAD_BYTES, OversizedAssetPolicy, PackAssetInput, diff_pack_manifests,
+};
