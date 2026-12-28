@@ -29,6 +29,7 @@ pub mod spatial;
 pub mod state_schedule;
 pub mod time;
 pub mod time_machine;
+pub mod time_scale_scheduler;
 pub mod timer;
 
 pub use app::{
@@ -145,6 +146,12 @@ pub use time_machine::{
     TickHashSample, TimeMachineDriver, TimeMachineError, TimeMachineParticipant, TimelineConfig,
     capture_keyframe_from_participants, diff_snapshot_timelines, diff_timelines,
     restore_keyframe_to_participants,
+};
+pub use time_scale_scheduler::{
+    MAX_SCHEDULER_SUBSTEPS_PER_FRAME, MAX_TIME_SCALE_PPM, NANOS_PER_SECOND, SCALE_ONE_PPM,
+    TimeScaleFrameReport, TimeScaleGroup, TimeScaleGroupReport, TimeScaleGroupSnapshot,
+    TimeScaleHitstopRequest, TimeScaleRampCurve, TimeScaleRampRequest, TimeScaleScheduler,
+    TimeScaleSchedulerConfig, TimeScaleSchedulerError,
 };
 pub use timer::{
     CooldownEntry, CooldownPool, DeterministicTimer, MAX_TIMER_TRIGGERS_PER_TICK, TimerError,
