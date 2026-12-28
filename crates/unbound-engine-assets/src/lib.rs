@@ -994,3 +994,12 @@ pub use streaming_eviction::{
     StreamingEvictionPlanner, StreamingEvictionReason, StreamingEvictionSnapshot,
     StreamingEvictionTickPlan, StreamingLoadRequest, StreamingLoadTier, quantize_distance_score,
 };
+
+pub mod asset_cook_cache;
+pub use asset_cook_cache::{
+    ASSET_COOK_CACHE_SCHEMA_VERSION, ASSET_COOK_CACHE_STATE_HASH_DOMAIN, AssetCookCacheError,
+    AssetCookCacheIndex, AssetCookCacheSnapshot, AssetCookPlan, COOK_GC_PLAN_HASH_DOMAIN,
+    COOK_PLAN_HASH_DOMAIN, COOK_RECIPE_KEY_HASH_DOMAIN, CookAssetEvaluation, CookAssetInput,
+    CookBuildStep, CookCacheEntry, CookGcCandidate, CookGcCandidateReason, CookGcPlan,
+    CookGcPolicy, CookInvalidationReason, CookRecipeKey, MAX_ASSET_COOK_CACHE_PAYLOAD_BYTES,
+};
