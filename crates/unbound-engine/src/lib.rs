@@ -31,6 +31,7 @@ pub mod narrative_quest_delta_patch_runtime_bridge;
 pub mod narrative_runtime_bridge;
 pub mod net_bridge;
 pub mod pie;
+pub mod readiness_gate;
 pub mod scene_manager;
 pub mod script_event_runtime;
 pub mod script_sandbox;
@@ -531,6 +532,15 @@ pub use pie::{
 };
 #[cfg(any(feature = "debug-overlay", feature = "editor", feature = "live-ctl"))]
 pub use pie::{enter_pie_session_with_bundle, exit_pie_session_with_bundle};
+pub use readiness_gate::{
+    LocaleSwitchCheckRecord, PieParticipantLeakRecord, READINESS_GATE_AGGREGATE_DIGEST_DOMAIN,
+    READINESS_GATE_REPORT_DIGEST_DOMAIN, READINESS_GATE_SCHEMA_VERSION,
+    READINESS_GATE_STAGE_DIGEST_DOMAIN, READINESS_GATE_SUBSYSTEM_DIGEST_DOMAIN, ReadinessGateError,
+    ReadinessGateRunner, ReadinessLocaleSwitchStep, ReadinessModExpectation,
+    ReadinessNarrativeAction, ReadinessNarrativeExpectation, ReadinessReport, ReadinessRunSnapshot,
+    ReadinessScenario, ReadinessStage, ReadinessStageRecord, ReadinessStageStatus,
+    ReadinessVerdict, ReadinessViolation, ReadinessViolationCode, ReadinessViolationSeverity,
+};
 pub use scene_manager::{
     CleanupHookInvocation, DeterministicSceneStepper, NAV_SCENE_CLEANUP_HOOK_ID,
     NavEntityAgentRegistry, NavSceneCleanupHook, PHYSICS_SCENE_CLEANUP_HOOK_ID,
@@ -1016,6 +1026,16 @@ pub mod prelude {
         CoreRuntimePieParticipant, EnginePieParticipants, GameplayPrimitivesPieParticipant,
         NavPieParticipant, PhysicsPieParticipant, PieParticipantBundle, PieTimeMachineAdapter,
         RenderCameraPieParticipant, UiPieParticipant,
+    };
+    pub use crate::readiness_gate::{
+        LocaleSwitchCheckRecord, PieParticipantLeakRecord, READINESS_GATE_AGGREGATE_DIGEST_DOMAIN,
+        READINESS_GATE_REPORT_DIGEST_DOMAIN, READINESS_GATE_SCHEMA_VERSION,
+        READINESS_GATE_STAGE_DIGEST_DOMAIN, READINESS_GATE_SUBSYSTEM_DIGEST_DOMAIN,
+        ReadinessGateError, ReadinessGateRunner, ReadinessLocaleSwitchStep,
+        ReadinessModExpectation, ReadinessNarrativeAction, ReadinessNarrativeExpectation,
+        ReadinessReport, ReadinessRunSnapshot, ReadinessScenario, ReadinessStage,
+        ReadinessStageRecord, ReadinessStageStatus, ReadinessVerdict, ReadinessViolation,
+        ReadinessViolationCode, ReadinessViolationSeverity,
     };
     pub use crate::scene_manager::{
         DeterministicSceneStepper, NavEntityAgentRegistry, NavSceneCleanupHook,
