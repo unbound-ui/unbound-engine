@@ -1,3 +1,4 @@
+mod acoustic_portal;
 mod dsp_biquad_chain;
 mod e2_mixer_snapshot;
 mod e3_spatial_mixer_presets;

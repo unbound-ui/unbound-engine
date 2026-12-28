@@ -1,3 +1,4 @@
+pub mod acoustic_portal;
 pub mod backend;
 pub mod bus;
 pub mod command;
@@ -20,6 +21,19 @@ pub mod voice_arbiter;
 
 use std::marker::PhantomData;
 
+pub use acoustic_portal::{
+    AcousticPortalCacheStats, AcousticPortalConfig, AcousticPortalDirection, AcousticPortalGraph,
+    AcousticPortalId, AcousticPortalSpec, AcousticPropagationQuery, AcousticPropagationSolution,
+    AcousticPropagationStatus, AcousticRoomEnvironment, AcousticRoomId, AcousticRoomSpec,
+    DEFAULT_CLOSED_PORTAL_TRANSMISSION_LOSS_MDB, DEFAULT_DIFFRACTION_BEND_COST_MM,
+    DEFAULT_DIFFRACTION_BEND_LOSS_MDB, DEFAULT_DISTANCE_ATTENUATION_MDB_PER_METER,
+    DEFAULT_MAX_PORTAL_HOPS, DEFAULT_MAX_PROPAGATION_COST_UNITS,
+    DEFAULT_OPEN_PORTAL_DIFFRACTION_LOSS_MDB, DEFAULT_PORTAL_LPF_MAX_HZ, DEFAULT_PORTAL_LPF_MIN_HZ,
+    DEFAULT_TRANSMISSION_LOSS_COST_MM_PER_DB, MAX_ALLOWED_PORTAL_HOPS, MAX_APERTURE_BPS,
+    MAX_PORTAL_ATTENUATION_MDB, MAX_SAFE_COORDINATE_METERS, PORTAL_DISTANCE_UNIT_SCALE,
+    attenuation_mdb_to_linear_gain, compute_distance_attenuation_mdb, diffraction_bend_bps,
+    integer_distance_mm, quantize_scalar_to_mm, quantize_vec3_to_mm, safe_unit_direction_mm,
+};
 pub use backend::{AudioBackendKind, AudioError};
 pub use bus::{
     AudioBus, AudioBusPolicy, DEFAULT_MAX_COOLDOWN_MS, DEFAULT_MAX_FADE_OUT_MS,
