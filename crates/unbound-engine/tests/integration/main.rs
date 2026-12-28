@@ -1658,4 +1658,5 @@ fn layered_world_hash_and_pie_participant_cover_layer_mask_and_material_handle()
     assert_ne!(hash_before_clear.ecs_hash, hash_after_clear.ecs_hash);
 }
 
+mod i18n_plural_rule_delta_patch_runtime_bridge;
 mod pie_time_machine;
