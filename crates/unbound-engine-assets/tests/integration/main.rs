@@ -37,6 +37,7 @@ mod i18n_bidi_reflow_budget_delta_patch;
 mod i18n_plural_rule_delta_patch;
 mod i18n_subtitle_timing_delta_patch;
 mod i18n_voiceover_dubbing_delta_patch;
+mod mod_asset_quota_enforcer;
 mod mod_hot_reload_plan_delta_patch;
 mod mod_manifest_lockfile_delta_patch;
 mod mod_overlay_diff_delta_patch;
