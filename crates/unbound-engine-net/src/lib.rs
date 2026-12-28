@@ -2,6 +2,7 @@ pub mod bandwidth_shaper;
 pub mod delta_codec;
 pub mod desync_forensics;
 pub mod interest_management;
+pub mod lag_compensation;
 pub mod protocol;
 pub mod rollback_snapshot;
 pub mod session;
@@ -41,6 +42,15 @@ pub use interest_management::{
     EntityReplicationCandidate, GridCell, InterestConfig, InterestError, InterestManager,
     InterestMode, MAX_ALLOWED_CLIENTS, MAX_ALLOWED_TRACKED_ENTITIES, NetEntityId,
     QuantizedPosition, ReplicationPriorityConfig,
+};
+pub use lag_compensation::{
+    ALPHA_BPS_SCALE, DEFAULT_JITTER_TOLERANCE_TICKS, DEFAULT_LAG_HISTORY_CAPACITY,
+    DEFAULT_LAG_TICK_DURATION_US, DEFAULT_MAX_REWIND_TICKS, EntityHitVolume, EntityHitVolumeFrame,
+    HistoryTickBracket, HitVolumeShape, LagCompensationConfig, LagCompensationError,
+    LagCompensationSolver, LagCompensationStats, LagHistoryBuffer, LagHitReport, LagHitResult,
+    LagRewindQuery, MAX_ALLOWED_REWIND_TICKS, MAX_HIT_VOLUME_RADIUS, MAX_LAG_HISTORY_CAPACITY,
+    MAX_QUANTIZED_COORD, QuantizedRay, RAY_T_PPM_SCALE, ResolvedRewindTarget, RewindClampReason,
+    interpolate_hit_volume_shape, lerp_i64_bps, lerp_quantized_position, lerp_u64_bps,
 };
 pub use protocol::{
     ChecksumHeartbeat, InputAckEntry, LayeredChecksumExchange, NetPacket, RedundantInputPacket,
