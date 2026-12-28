@@ -3,6 +3,7 @@ mod boundary_and_determinism_stress;
 mod chord_rebind_focus;
 mod hardware_dx;
 mod macro_and_conflict_matrix;
+mod motion_input;
 mod perf_08_zero_alloc;
 mod perf_zero_alloc_and_determinism;
 mod rebinding_buffer_combo;
