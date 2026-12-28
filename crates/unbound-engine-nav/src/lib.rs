@@ -8,6 +8,7 @@ pub mod flow_field;
 pub mod formation;
 pub mod nav_chokepoint_queue_arbiter;
 pub mod nav_congestion_reroute_planner;
+pub mod nav_door_clearance_reservation_arbiter;
 pub mod nav_dynamic_bridge_gate_arbiter;
 pub mod nav_escort_leash_tether_planner;
 pub mod nav_flank_slot_allocator;
@@ -71,6 +72,11 @@ pub use nav_chokepoint_queue_arbiter::{
 pub use nav_congestion_reroute_planner::{
     BASELINE_COST_MULTIPLIER_BPS, CongestionConfig, CorridorEdgeId, CorridorSpec, NavAgentId,
     NavCongestionReroutePlanner, RerouteDirective,
+};
+pub use nav_door_clearance_reservation_arbiter::{
+    DoorActiveReservationSnapshot, DoorArbiterStats, DoorArbiterTickReport, DoorClearanceConfig,
+    DoorClearanceDecision, DoorClearanceError, DoorPassageRequest, DoorQueuedAgentSnapshot,
+    DoorTraversalDirection, DoorwayId, DoorwayStatusSnapshot, NavDoorClearanceReservationArbiter,
 };
 pub use nav_dynamic_bridge_gate_arbiter::{
     BridgeArbiterDecision, BridgeGateConfig, BridgeGateError, BridgeGateId, BridgeGateState,
