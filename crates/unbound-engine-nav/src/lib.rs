@@ -10,6 +10,7 @@ pub mod off_mesh_link;
 pub mod path_corridor;
 pub mod region_graph;
 pub mod scheduler;
+pub mod tactical_influence;
 pub mod tiled_navmesh;
 
 pub use area_flags::{
@@ -70,6 +71,14 @@ pub use region_graph::{
     DEFAULT_REGION_CHUNK_SIZE, HierarchicalRegionGraph, NO_REGION, RegionGraphError,
 };
 pub use scheduler::{ScheduledEntity, SchedulerError, StaggeredScheduler, is_due_on_tick};
+pub use tactical_influence::{
+    ChannelValueRange, DiffusionNeighborhood, GridRect, INFLUENCE_SCALE, InfluenceChannelConfig,
+    InfluenceChannelId, InfluenceEmitter, InfluenceEmitterId, InfluenceEmitterShape,
+    MAX_INFLUENCE_CHANNELS, MAX_INFLUENCE_EMITTERS, MAX_INFLUENCE_GRID_CELLS,
+    MAX_INFLUENCE_RADIUS_CELLS, MAX_INFLUENCE_VALUE, MAX_QUERY_WEIGHT, MIN_INFLUENCE_VALUE,
+    MIN_QUERY_WEIGHT, RegionInfluenceStats, TacticalCellFilter, TacticalInfluenceError,
+    TacticalInfluenceGrid, TacticalQueryResult, TacticalQuerySpec, TacticalScoredCell,
+};
 pub use tiled_navmesh::{
     DEFAULT_TILE_SIZE_CELLS, DynamicNavObstacle, NavTileCoord, NavWorldBounds, TileRebakeReport,
     TiledNavMesh, TiledNavMeshConfig,
