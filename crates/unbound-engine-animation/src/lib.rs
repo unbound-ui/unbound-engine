@@ -12,6 +12,7 @@ pub mod graph_compiler;
 pub mod graph_runtime;
 pub mod graph_schema;
 pub mod graph_validator;
+pub mod hit_reaction_impulse_blender;
 pub mod ik;
 pub mod inertialize;
 pub mod look_at_aim_solver;
@@ -93,6 +94,11 @@ pub use graph_validator::{
     E_AG_PARAM_TYPE_MISMATCH, E_AG_POSE_DAG_CYCLE, E_AG_SCHEMA_VERSION,
     E_AG_ZERO_TIME_TRANSITION_CYCLE, GraphDiagnostic, GraphValidationReport,
     W_AG_AMBIGUOUS_PRIORITY, W_AG_UNREACHABLE_STATE, validate_anim_graph,
+};
+pub use hit_reaction_impulse_blender::{
+    BoneId, BoneImpulseRule, EulerMilliDeg, HIT_REACTION_BPS_SCALE, HIT_REACTION_DIR_SCALE,
+    HIT_REACTION_HASH_DOMAIN, HitImpulseRequest, HitReactionConfig, HitReactionImpulseBlender,
+    HitReactionSnapshot, HitZoneId, MAX_HIT_ZONES, MAX_RULES_PER_ZONE, PoiseState,
 };
 pub use ik::{
     DEFAULT_FABRIK_MAX_ITERATIONS, DEFAULT_FABRIK_TOLERANCE, FabrikConfig, FabrikSolution,
