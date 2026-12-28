@@ -13,6 +13,7 @@ pub mod haptics;
 pub mod haptics_scheduler;
 pub mod hold_charge_release_tracker;
 pub mod input_buffer;
+pub mod input_repeat_debounce_filter;
 pub mod macro_injector;
 pub mod motion_input;
 pub mod player_router;
@@ -98,6 +99,10 @@ pub use hold_charge_release_tracker::{
 };
 pub use input_buffer::{
     BufferedInput, DEFAULT_INPUT_BUFFER_CAPACITY, DEFAULT_INPUT_BUFFER_WINDOW, InputBuffer,
+};
+pub use input_repeat_debounce_filter::{
+    DebounceRepeatConfig, DigitalKeyId, INPUT_REPEAT_DEBOUNCE_FILTER_HASH_DOMAIN,
+    InputRepeatDebounceFilter, KeyStepEvent, SocdAxisId, SocdPairDef, SocdPolicy,
 };
 pub use macro_injector::{InputMacroStep, InputScriptPlayer, sanitize_raw_input_event};
 pub use motion_input::{
