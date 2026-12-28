@@ -62,6 +62,7 @@ pub mod subtitle_cue_scheduler;
 pub mod time_machine;
 pub mod toast;
 pub mod tooltip_anchor_placer;
+pub mod ui_notification_toast_rate_limiter;
 pub mod virtual_list;
 
 pub use accessibility_tree::{
@@ -958,6 +959,16 @@ pub use tooltip_anchor_placer::{
     TOOLTIP_ANCHOR_PLACER_PIE_PARTICIPANT_NAME, TOOLTIP_ANCHOR_PLACER_STATE_HASH_DOMAIN,
     TooltipAnchorPlacer, TooltipAnchorSpec, TooltipPlacement, TooltipTimingConfig,
     TooltipVisibilityState,
+};
+pub use ui_notification_toast_rate_limiter::{
+    ActiveToastSlot, DEFAULT_TOAST_RATE_LIMITER_COOLDOWN_TICKS,
+    DEFAULT_TOAST_RATE_LIMITER_DEFAULT_TTL_TICKS, DEFAULT_TOAST_RATE_LIMITER_MAX_ACTIVE_SLOTS,
+    DEFAULT_TOAST_RATE_LIMITER_MAX_TTL_TICKS, DEFAULT_TOAST_RATE_LIMITER_MIN_TTL_TICKS,
+    MAX_TOAST_RATE_LIMITER_ACTIVE_SLOTS, ToastCooldownPolicy, ToastMergeTtlPolicy, ToastMessageKey,
+    ToastPreemptionPolicy, ToastRateLimiterConfig, ToastRateLimiterError, ToastRateLimiterEvent,
+    ToastRateLimiterId, ToastRateLimiterPriority, ToastRateLimiterStats, ToastSubmission,
+    ToastSubmitDecision, UI_NOTIFICATION_TOAST_RATE_LIMITER_PIE_PARTICIPANT_NAME,
+    UI_NOTIFICATION_TOAST_RATE_LIMITER_STATE_HASH_DOMAIN, UiNotificationToastRateLimiter,
 };
 pub use virtual_list::{
     DEFAULT_VIRTUAL_LIST_ITEM_EXTENT, DEFAULT_VIRTUAL_LIST_OVERSCAN,

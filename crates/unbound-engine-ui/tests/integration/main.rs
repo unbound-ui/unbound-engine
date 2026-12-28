@@ -52,6 +52,7 @@ mod rich_text_bidi;
 mod segmented_health_shield_bar_animator_tests;
 mod subtitle_cue_scheduler;
 mod tooltip_anchor_placer_tests;
+mod ui_notification_toast_rate_limiter;
 mod w4_focus_and_projection;
 mod w5_hud_pool_and_anchors;
 mod w5_minimap_and_floating_text;
