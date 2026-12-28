@@ -1014,3 +1014,12 @@ pub use asset_pack_planner::{
     DEFAULT_MAX_CHUNK_BYTES, DEFAULT_SHARED_PROMOTION_THRESHOLD, LevelRootInput,
     MAX_ASSET_PACK_PAYLOAD_BYTES, OversizedAssetPolicy, PackAssetInput, diff_pack_manifests,
 };
+
+pub mod asset_gc_planner;
+pub use asset_gc_planner::{
+    ASSET_GC_PLAN_HASH_DOMAIN, ASSET_GC_PLANNER_SCHEMA_VERSION, ASSET_GC_PLANNER_STATE_HASH_DOMAIN,
+    AssetEntry, AssetGcPlanner, AssetGcPlannerError, AssetGcPlannerSnapshot, AssetNodeId,
+    DEFAULT_GC_GRACE_WINDOW_TICKS, DEFAULT_GC_MAX_BATCH_ASSETS, DEFAULT_GC_MAX_BATCH_BYTES,
+    GcCycleIsland, GcDiagnostic, GcDiagnosticCode, GcDiagnosticSeverity, GcPlan, GcPolicy,
+    GcSweepReceipt,
+};
