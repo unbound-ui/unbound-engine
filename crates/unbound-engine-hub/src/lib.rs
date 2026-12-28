@@ -38,6 +38,7 @@ mod mod_sandbox_attestation_cli;
 mod mod_sandbox_attestation_delta_patch_store_cli;
 mod mod_sandbox_audit_cli;
 mod mod_sandbox_quota_delta_patch_store_cli;
+pub mod mod_save_policy_cli;
 mod narrative_checkpoint_cli;
 mod narrative_dialogue_delta_patch_store_cli;
 mod narrative_dialogue_state_cli;
@@ -961,6 +962,31 @@ pub use crate::mod_sandbox_quota_delta_patch_store_cli::{
     validate_mod_sandbox_quota_delta_patch_id, validate_mod_sandbox_quota_mod_id,
     validate_mod_sandbox_quota_profile_id, verify_mod_sandbox_quota_delta_patch_store_cli,
 };
+pub use crate::mod_save_policy_cli::{
+    BatchModSavePolicyReport, MOD_FINGERPRINT_SCHEMA_VERSION, MOD_POLICY_REPORT_DIGEST_DOMAIN,
+    MOD_QUARANTINE_MANIFEST_DIGEST_DOMAIN, MOD_SAVE_POLICY_CLI_JSON_SCHEMA_VERSION,
+    MOD_SAVE_POLICY_SCHEMA_VERSION, MOD_STACK_DIGEST_DOMAIN, MigrationAuditReportInput,
+    MigrationAuditSlotInput, ModFingerprintEntry, ModHazardKind, ModPolicyHazard,
+    ModQuarantineManifest, ModQuarantineManifestVerifyFinding, ModQuarantineManifestVerifyReport,
+    ModSaveOpenDecision, ModSavePolicyConfig, ModSavePolicyMode, ModSavePolicyOutputFormat,
+    ModSavePolicySummaryReport, ModStackFingerprintRecord, ModVersionRelation,
+    POLICY_DIAG_CORRUPTED_SLOT, POLICY_DIAG_EXTRA_MOD, POLICY_DIAG_MANIFEST_HASH_DRIFT,
+    POLICY_DIAG_PROTECTED_MOD_MISSING, POLICY_DIAG_QUARANTINE_MANIFEST_INVALID,
+    POLICY_DIAG_QUARANTINE_READ_ONLY, POLICY_DIAG_SOFT_DEGRADE_LIMIT_EXCEEDED,
+    POLICY_DIAG_SOFT_DEGRADE_MISSING, POLICY_DIAG_STRICT_BLOCKED, POLICY_DIAG_VERSION_DOWNGRADE,
+    POLICY_DIAG_VERSION_UPGRADE, POLICY_DIAG_VFS_HASH_DRIFT, QuarantineManifestEntry,
+    SlotFingerprintSource, SlotModPolicyEvaluation, build_quarantine_manifest,
+    classify_mod_version_relation, compute_batch_report_digest_hex,
+    compute_quarantine_manifest_digest_hex, evaluate_corrupted_slot_mod_policy,
+    evaluate_migration_audit_mod_policy, evaluate_slot_mod_policy, evaluate_slots_mod_policy,
+    load_slots_from_directory, mod_save_policy_usage_text, parse_migration_audit_report_auto_str,
+    parse_mod_stack_fingerprint_auto_str, parse_quarantine_manifest_auto_str,
+    run_mod_save_policy_subcommand, serialize_batch_report_to_canonical_json,
+    serialize_batch_report_to_canonical_ron, serialize_quarantine_manifest_to_canonical_json,
+    serialize_quarantine_manifest_to_canonical_ron, summarize_batch_policy_report,
+    validate_mod_save_policy_mod_id, validate_mod_save_policy_slot_name,
+    verify_quarantine_manifest, write_mod_save_policy_atomic_lf,
+};
 pub use crate::narrative_checkpoint_cli::{
     MAX_NARRATIVE_CHECKPOINT_RON_DEPTH, NARRATIVE_CHECKPOINT_BACKUP_SUFFIX,
     NARRATIVE_CHECKPOINT_CLI_JSON_SCHEMA_VERSION, NARRATIVE_CHECKPOINT_CLI_REPORT_DIGEST_DOMAIN,
@@ -1462,6 +1488,12 @@ pub const EXIT_I18N_LOCALE_PREF_STORE_VERIFY_FAILED: u8 = 147;
 pub const EXIT_I18N_LOCALE_PREF_STORE_AUDIT_VIOLATION: u8 = 148;
 /// i18n 本地化偏好存储读写、缺失文件或参数/格式错误退出码。
 pub const EXIT_I18N_LOCALE_PREF_STORE_IO_OR_FORMAT_ERROR: u8 = 149;
+/// Mod 存档兼容策略阻断或严重危害退出码（`BlockAndQuarantine`）。
+pub const EXIT_MOD_SAVE_POLICY_BLOCKED: u8 = 150;
+/// Mod 存档兼容策略软降级/隔离只读告警或隔离清单校验失败退出码。
+pub const EXIT_MOD_SAVE_POLICY_DEGRADED_OR_INVALID: u8 = 151;
+/// Mod 存档兼容策略 CLI 输入、IO、解析或参数错误退出码。
+pub const EXIT_MOD_SAVE_POLICY_IO_OR_FORMAT_ERROR: u8 = 152;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2082,6 +2114,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModSavePolicyBlocked {
+        code: &'static str,
+        report: String,
+    },
+    ModSavePolicyDegradedOrInvalid {
+        code: &'static str,
+        report: String,
+    },
+    ModSavePolicyIoOrFormatError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2352,6 +2396,9 @@ impl HubError {
             Self::I18nLocalePrefStoreIoOrFormatError { .. } => {
                 EXIT_I18N_LOCALE_PREF_STORE_IO_OR_FORMAT_ERROR
             }
+            Self::ModSavePolicyBlocked { .. } => EXIT_MOD_SAVE_POLICY_BLOCKED,
+            Self::ModSavePolicyDegradedOrInvalid { .. } => EXIT_MOD_SAVE_POLICY_DEGRADED_OR_INVALID,
+            Self::ModSavePolicyIoOrFormatError { .. } => EXIT_MOD_SAVE_POLICY_IO_OR_FORMAT_ERROR,
         }
     }
 }
@@ -2506,7 +2553,10 @@ impl fmt::Display for HubError {
             | Self::ModManifestLockfileDeltaPatchStoreIoOrFormatError { report, .. }
             | Self::I18nLocalePrefStoreVerifyFailed { report, .. }
             | Self::I18nLocalePrefStoreAuditViolation { report, .. }
-            | Self::I18nLocalePrefStoreIoOrFormatError { report, .. } => {
+            | Self::I18nLocalePrefStoreIoOrFormatError { report, .. }
+            | Self::ModSavePolicyBlocked { report, .. }
+            | Self::ModSavePolicyDegradedOrInvalid { report, .. }
+            | Self::ModSavePolicyIoOrFormatError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -2695,6 +2745,7 @@ where
         "i18n-locale-pref-store" => {
             crate::i18n_locale_pref_store_cli::run_i18n_locale_pref_store_subcommand(rest)
         }
+        "mod-save-policy" => crate::mod_save_policy_cli::run_mod_save_policy_subcommand(rest),
         "narrative-checkpoint" => {
             crate::narrative_checkpoint_cli::run_narrative_checkpoint_subcommand(rest)
         }
@@ -2787,6 +2838,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-variant-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-audit-regression] [--fail-on-blocked] [--fail-on-payload-increase] [--require-clean] [--fail-on-warnings] [--max-findings <usize>] [--max-payload-bytes <u64>] [--disallow-fallback-changes] [--disallow-default-locale-change] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-locale-catalog-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>|--from-seq <seq>] [--to <seq>|--to-seq <seq>] [--fail-on-change] [--fail-on-removed] [--fail-on-protected-change] [--fail-on-placeholder-drift] [--fail-on-audit-regression] [--fail-on-blocked] [--require-clean] [--fail-on-warnings] [--disallow-protected-change] [--disallow-placeholder-drift] [--disallow-locale-change] [--disallow-fallback-locale-change] [--disallow-catalog-id-change] [--max-findings <usize>] [--max-char-width <u32>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-locale-pref-store <inspect|verify|diff|audit|recover> [OPTIONS]",
+        "  unbound-engine-hub mod-save-policy <evaluate-slot|evaluate-dir|evaluate-audit|quarantine-generate|quarantine-verify|summary> [OPTIONS]",
         "  unbound-engine-hub narrative-checkpoint <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <gen>] [--to <gen>] [--dry-run] [--max-checkpoints <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-dialogue-state <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-media-audit [audit|resolve] --manifest <manifest.ron|json>... [--default-locale <tag>] [--locale <tag>]... [--fallback-chain <l1,l2,...>] [--line <line_key>]... [--scene <scene_id>]... [--policy allow-fallback|require-exact|require-language] [--fail-on-default-fallback] [--fail-on-conflict] [--fail-on-warning] [--strict] [--format text|json|ron] [--out <path>]",
@@ -4649,8 +4701,9 @@ mod tests {
         EXIT_MOD_SANDBOX_AUDIT_BLOCKED, EXIT_MOD_SANDBOX_AUDIT_FAILED, EXIT_MOD_SANDBOX_AUDIT_WARN,
         EXIT_MOD_SANDBOX_QUOTA_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_MOD_SANDBOX_QUOTA_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
-        EXIT_MOD_SANDBOX_QUOTA_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_MOD_TAMPERED,
-        EXIT_NARRATIVE_CHECKPOINT_CORRUPTED, EXIT_NARRATIVE_CHECKPOINT_FAILED,
+        EXIT_MOD_SANDBOX_QUOTA_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_MOD_SAVE_POLICY_BLOCKED,
+        EXIT_MOD_SAVE_POLICY_DEGRADED_OR_INVALID, EXIT_MOD_SAVE_POLICY_IO_OR_FORMAT_ERROR,
+        EXIT_MOD_TAMPERED, EXIT_NARRATIVE_CHECKPOINT_CORRUPTED, EXIT_NARRATIVE_CHECKPOINT_FAILED,
         EXIT_NARRATIVE_CHECKPOINT_NOT_FOUND,
         EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_NARRATIVE_DIALOGUE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
@@ -5019,6 +5072,9 @@ mod tests {
             EXIT_I18N_LOCALE_PREF_STORE_VERIFY_FAILED,
             EXIT_I18N_LOCALE_PREF_STORE_AUDIT_VIOLATION,
             EXIT_I18N_LOCALE_PREF_STORE_IO_OR_FORMAT_ERROR,
+            EXIT_MOD_SAVE_POLICY_BLOCKED,
+            EXIT_MOD_SAVE_POLICY_DEGRADED_OR_INVALID,
+            EXIT_MOD_SAVE_POLICY_IO_OR_FORMAT_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {

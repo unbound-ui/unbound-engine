@@ -30,6 +30,7 @@ pub mod mod_manifest;
 pub mod mod_manifest_lockfile;
 pub mod mod_manifest_lockfile_delta_patch;
 pub mod mod_overlay_diff;
+pub mod mod_overlay_diff_delta_patch;
 pub mod mod_profile_delta_patch;
 pub mod mod_quarantine_delta_patch;
 pub mod mod_resolver;
@@ -499,6 +500,37 @@ pub use mod_overlay_diff::{
     ModOverlaySnapshot, ModOverlayStats, OverlayAssetChange, OverlayAssetChangeKind,
     OverlayLayerKind, OverlayLayerRef, audit_mod_overlay_stack, audit_mod_stack_snapshot,
     audit_virtual_mount_stack, diff_mod_stacks, diff_virtual_mount_stacks,
+};
+pub use mod_overlay_diff_delta_patch::{
+    DEFAULT_MAX_ALLOWED_OVERLAY_CONFLICTS, MAX_MOD_OVERLAY_DIFF_DELTA_BYTES,
+    MAX_OVERLAY_APPROVAL_TOKEN_LEN, MAX_OVERLAY_ASSET_PATH_LEN, MAX_OVERLAY_ASSETS,
+    MAX_OVERLAY_CONFLICTS, MAX_OVERLAY_CONTENDING_MODS_PER_CONFLICT, MAX_OVERLAY_LAYERS,
+    MAX_OVERLAY_LOCKED_MOUNT_IDS, MAX_OVERLAY_MOUNT_ID_LEN, MAX_OVERLAY_PATCH_ID_LEN,
+    MAX_OVERLAY_PATH_PREFIX_LEN, MAX_OVERLAY_PROTECTED_PATH_PREFIXES,
+    MAX_OVERLAY_SHADOWED_LAYERS_PER_ASSET, MAX_OVERLAY_WORKSPACE_ID_LEN,
+    MOD_OVERLAY_DIFF_CONFLICT_REPORT_DIGEST_DOMAIN,
+    MOD_OVERLAY_DIFF_DELTA_DIAGNOSTIC_DIGEST_DOMAIN, MOD_OVERLAY_DIFF_DELTA_PATCH_DIGEST_DOMAIN,
+    MOD_OVERLAY_DIFF_DELTA_PAYLOAD_DIGEST_DOMAIN, MOD_OVERLAY_DIFF_DELTA_ROLLBACK_DIGEST_DOMAIN,
+    MOD_OVERLAY_DIFF_DELTA_SCHEMA_VERSION, MOD_OVERLAY_DIFF_DELTA_VERIFICATION_DIGEST_DOMAIN,
+    MOD_OVERLAY_DIFF_SNAPSHOT_DIGEST_DOMAIN, ModOverlayConflictPolicy, ModOverlayDiffApplyOptions,
+    ModOverlayDiffApplyOutcome, ModOverlayDiffApplyStatus, ModOverlayDiffConflict,
+    ModOverlayDiffConflictKind, ModOverlayDiffConflictReport, ModOverlayDiffDeltaPatch,
+    ModOverlayDiffDeltaPatchError, ModOverlayDiffDeltaPayload, ModOverlayDiffDeltaStats,
+    ModOverlayDiffDiagnosticReport, ModOverlayDiffIssue, ModOverlayDiffIssueCode,
+    ModOverlayDiffPreflightReport, ModOverlayDiffPreflightStatus, ModOverlayDiffRollbackPlan,
+    ModOverlayDiffSnapshot, ModOverlayDiffSnapshotBuilder, ModOverlayDiffVerificationReport,
+    ModOverlaySourceAuditDigestChange, apply_mod_overlay_diff_delta,
+    apply_mod_overlay_diff_delta_cloned, apply_mod_overlay_diff_delta_cloned_with_options,
+    apply_mod_overlay_diff_delta_rollback, apply_mod_overlay_diff_delta_rollback_cloned,
+    apply_mod_overlay_diff_delta_rollback_cloned_with_options,
+    apply_mod_overlay_diff_delta_rollback_with_options, apply_mod_overlay_diff_delta_with_options,
+    build_mod_overlay_diff_rollback_plan, detect_mod_overlay_diff_patch_conflicts,
+    diagnose_mod_overlay_diff_delta, diagnose_mod_overlay_diff_delta_with_options,
+    plan_mod_overlay_diff_delta, plan_mod_overlay_diff_delta_with_rollback,
+    preflight_mod_overlay_diff_delta, preflight_mod_overlay_diff_delta_with_options,
+    validate_overlay_approval_token, validate_overlay_content_blake3_hex, validate_overlay_diff_id,
+    validate_overlay_mount_id, validate_overlay_protected_prefix, verify_mod_overlay_diff_delta,
+    verify_mod_overlay_diff_delta_with_options,
 };
 pub use mod_profile_delta_patch::{
     MAX_MOD_PROFILE_DELTA_BYTES, MAX_MOD_PROFILE_DESCRIPTION_LEN, MAX_MOD_PROFILE_ID_LEN,

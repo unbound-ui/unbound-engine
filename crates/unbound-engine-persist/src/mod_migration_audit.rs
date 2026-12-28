@@ -1785,10 +1785,9 @@ pub fn audit_slot_manager_cloud_mod_compatibility(
     let mut slots = BTreeMap::new();
     for slot_name in all_names {
         let local_res = load_local_cloud_snapshot_read_only(manager, &slot_name);
-        let remote_res = match adapter.fetch_remote_envelope(&slot_name)? {
-            Some(bytes) => Some(CloudSlotSnapshot::from_envelope_bytes(&slot_name, &bytes)),
-            None => None,
-        };
+        let remote_res = adapter
+            .fetch_remote_envelope(&slot_name)?
+            .map(|bytes| CloudSlotSnapshot::from_envelope_bytes(&slot_name, &bytes));
 
         let report = match (local_res, remote_res) {
             (Some(Err(l_err)), Some(Err(r_err))) => build_corrupted_cloud_slot_report(

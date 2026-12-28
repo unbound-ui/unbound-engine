@@ -17,6 +17,7 @@ use unbound_engine_persist::{
     to_canonical_narrative_dialogue_state_snapshot_ron_into, validate_dialogue_identifier,
 };
 
+#[expect(clippy::too_many_arguments)]
 fn build_snapshot(
     seq: u64,
     sim_tick: u64,

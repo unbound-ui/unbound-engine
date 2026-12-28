@@ -19,6 +19,7 @@ fn digest_hex(payload: &[u8]) -> String {
     blake3::hash(payload).to_hex().to_string()
 }
 
+#[expect(clippy::too_many_arguments)]
 fn sample_entry(
     policy: &ModSandboxPolicyRecord,
     mod_id: &str,
