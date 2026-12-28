@@ -4,6 +4,7 @@ pub mod clip;
 pub mod curve;
 pub mod error;
 pub mod event_track;
+pub mod foot_locking_solver;
 pub mod gltf_loader;
 #[cfg(feature = "gpu-skinning")]
 pub mod gpu_bridge;
@@ -49,6 +50,11 @@ pub use error::AnimationError;
 pub use event_track::{
     AnimEventPayload, AnimNotifyPhase, AnimationEvent, AnimationEventTrack, AnimationNotifyState,
     EventTriggerCursor, NotifyEndReason,
+};
+pub use foot_locking_solver::{
+    FOOT_LOCKING_HASH_DOMAIN, FOOT_LOCKING_SNAPSHOT_VERSION, FootId, FootLockBlendCurve,
+    FootLockConfig, FootLockError, FootLockOutput, FootLockPhase, FootLockSample, FootLockSnapshot,
+    FootLockState, FootLockStepReport, FootLockingSolver,
 };
 pub use gltf_loader::{GltfAnimationAsset, load_gltf_bytes, load_gltf_with_buffers};
 #[cfg(feature = "gpu-skinning")]
