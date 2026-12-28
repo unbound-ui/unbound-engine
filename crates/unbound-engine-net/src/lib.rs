@@ -9,6 +9,7 @@ pub mod interest_management;
 pub mod jitter_buffer;
 pub mod lag_compensation;
 pub mod packet_fragment_reassembler;
+pub mod packet_pacing_burst_scheduler;
 pub mod peer_heartbeat_timeout_monitor;
 pub mod prediction_window;
 pub mod protocol;
@@ -116,6 +117,12 @@ pub use packet_fragment_reassembler::{
     FragmentRejectReason, MAX_ALLOWED_FRAGMENTS_PER_MESSAGE,
     PACKET_FRAGMENT_REASSEMBLER_HASH_DOMAIN, PacketFragmentReassembler, ReassemblerTelemetry,
     ReassemblyEvent, fragment_message,
+};
+pub use packet_pacing_burst_scheduler::{
+    DEFAULT_PACING_MAX_BURST_BYTES, DEFAULT_PACING_MAX_PEERS, DEFAULT_PACING_MAX_QUEUE_PER_PEER,
+    DEFAULT_PACING_RATE_BYTES_PER_SEC, DispatchedPacket, PACING_US_PER_SEC,
+    PACKET_PACING_BURST_SCHEDULER_HASH_DOMAIN, PacedPacketId, PacedPacketRequest, PacingConfig,
+    PacingError, PacingPeerId, PacketPacingBurstScheduler,
 };
 pub use peer_heartbeat_timeout_monitor::{
     DEFAULT_DISCONNECT_AFTER_MS, DEFAULT_GRACE_AFTER_MS, DEFAULT_MAX_PEERS,
