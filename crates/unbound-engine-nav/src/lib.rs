@@ -6,6 +6,7 @@ pub mod crowd_orca;
 pub mod dynamic_obstacle;
 pub mod flow_field;
 pub mod formation;
+pub mod nav_chokepoint_queue_arbiter;
 pub mod nav_congestion_reroute_planner;
 pub mod nav_flank_slot_allocator;
 pub mod nav_jump_link_reservation;
@@ -58,6 +59,10 @@ pub use formation::{
     generate_formation_offsets, generate_formation_offsets_into,
 };
 pub use landmass::{AgentState, ArchipelagoOptions, PointSampleDistance3d};
+pub use nav_chokepoint_queue_arbiter::{
+    ChokepointConfig, ChokepointDecision, ChokepointError, ChokepointId, NavChokepointQueueArbiter,
+    TransitRequest, TraversalDirection,
+};
 pub use nav_congestion_reroute_planner::{
     BASELINE_COST_MULTIPLIER_BPS, CongestionConfig, CorridorEdgeId, CorridorSpec, NavAgentId,
     NavCongestionReroutePlanner, RerouteDirective,
