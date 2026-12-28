@@ -1,6 +1,7 @@
 pub mod area_flags;
 pub mod avoidance;
 pub mod avoidance_ext;
+pub mod dynamic_obstacle;
 pub mod flow_field;
 pub mod formation;
 pub mod navmesh;
@@ -18,6 +19,12 @@ pub use avoidance::{
 pub use avoidance_ext::{
     AvoidanceAgentState, AvoidanceExtConfig, AvoidancePriority, AvoidanceSolveOutcome,
     PriorityAvoidanceScratch, solve_priority_avoidance, solve_priority_avoidance_into,
+};
+pub use dynamic_obstacle::{
+    DynamicObstacle, DynamicObstacleBatch, DynamicObstacleChange, DynamicObstacleChangeKind,
+    DynamicObstacleError, DynamicObstacleId, DynamicObstacleRegistry, DynamicObstacleShape,
+    InvalidationReason, PathInvalidationPlanner, PathInvalidationReport, ReplanMode, ReplanOutcome,
+    SegmentInvalidation, StaticNavGrid,
 };
 pub use flow_field::{
     CARDINAL_COST, CrowdFlowScratch, DEFAULT_REBUILD_INTERVAL_TICKS, DEFAULT_WALKABLE_COST,

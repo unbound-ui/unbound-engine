@@ -58,6 +58,7 @@ mod replay_mod_fingerprint_cli;
 mod stress_cli;
 mod w5_scaffold_and_diagnostics_determinism;
 mod wf3_replay_profile_cli;
+mod wf3_snapshot_diff_cli;
 
 use std::fs;
 use std::path::{Path, PathBuf};
