@@ -30,6 +30,7 @@ mod e5_mod_sandbox_quota_delta_patch;
 mod e5_narrative_dialogue_delta_patch;
 mod e5_narrative_media_bundle;
 mod e5_narrative_media_delta_patch;
+mod i18n_bidi_reflow_budget_delta_patch;
 mod i18n_plural_rule_delta_patch;
 mod i18n_subtitle_timing_delta_patch;
 mod i18n_voiceover_dubbing_delta_patch;
