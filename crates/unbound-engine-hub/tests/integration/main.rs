@@ -15,6 +15,7 @@ mod i18n_glossary_term_store_cli;
 mod i18n_locale_catalog_delta_patch_store_cli;
 mod i18n_locale_pref_store_cli;
 mod i18n_plural_rule_delta_patch_store_cli;
+mod i18n_subtitle_timing_delta_patch_store_cli;
 mod i18n_variant_audit_cli;
 mod i18n_variant_delta_patch_store_cli;
 mod i18n_variant_store_cli;

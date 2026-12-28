@@ -13,6 +13,7 @@ mod i18n_glossary_term_store_cli;
 mod i18n_locale_catalog_delta_patch_store_cli;
 mod i18n_locale_pref_store_cli;
 mod i18n_plural_rule_delta_patch_store_cli;
+mod i18n_subtitle_timing_delta_patch_store_cli;
 mod i18n_variant_audit_cli;
 mod i18n_variant_delta_patch_store_cli;
 mod i18n_variant_store_cli;
@@ -379,6 +380,79 @@ pub use crate::i18n_plural_rule_delta_patch_store_cli::{
     validate_i18n_plural_protected_prefix, validate_i18n_plural_rule_approval_token,
     validate_i18n_plural_rule_delta_patch_id, verify_i18n_plural_rule_delta_patch_store_cli,
     write_i18n_plural_rule_delta_patch_atomic_lf,
+};
+pub use crate::i18n_subtitle_timing_delta_patch_store_cli::{
+    I18N_SUBTITLE_TIMING_DEFAULT_MAX_CPS_BPS, I18N_SUBTITLE_TIMING_DEFAULT_MAX_LINES,
+    I18N_SUBTITLE_TIMING_DEFAULT_MIN_GAP_MS, I18N_SUBTITLE_TIMING_DELTA_PATCH_ACTIVE_FILE_NAME,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_AUDIT_CHAIN_DIGEST_DOMAIN,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_BACKUP_SUFFIX,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_BASELINE_DIGEST_DOMAIN,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_CONTENT_DIGEST_DOMAIN,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_FILE_EXTENSION,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_GENESIS_AUDIT_HASH_HEX,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_HISTORY_DIR_NAME,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_MAX_AUDIT_FINDINGS,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_MAX_DELTAS,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_MAX_HISTORY_LIMIT, I18N_SUBTITLE_TIMING_DELTA_PATCH_MAX_LINES,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_MAX_LIP_SYNC_CUES_PER_TRACK,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_MAX_LOCKED_LOCALES,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_MAX_PROTECTED_SCENES,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_MAX_SUBTITLE_CUES_PER_TRACK,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_MAX_TRACKS_PER_LINE,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_QUARANTINE_SUFFIX,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_SCHEMA_VERSION,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_CLI_JSON_SCHEMA_VERSION,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_DIR_NAME, I18N_SUBTITLE_TIMING_DELTA_PATCH_TEMP_SUFFIX,
+    I18N_SUBTITLE_TIMING_MAX_CPS_BPS_LIMIT, I18N_SUBTITLE_TIMING_MAX_LINE_COUNT,
+    I18N_SUBTITLE_TIMING_MAX_LIP_SYNC_WEIGHT_PERMILLE, I18N_SUBTITLE_TIMING_MAX_MIN_GAP_MS,
+    I18N_SUBTITLE_TIMING_MAX_TRACK_DURATION_MS, I18nSubtitleCueSpec,
+    I18nSubtitleDefaultLocaleDelta, I18nSubtitleLipSyncCueSpec, I18nSubtitleLipSyncViseme,
+    I18nSubtitleLockedLocaleDelta, I18nSubtitleProtectedSceneDelta, I18nSubtitleTimingApplyError,
+    I18nSubtitleTimingBaselineSnapshot, I18nSubtitleTimingDeltaApprovalOptions,
+    I18nSubtitleTimingDeltaAuditFinding, I18nSubtitleTimingDeltaAuditSeverity,
+    I18nSubtitleTimingDeltaOpKind, I18nSubtitleTimingDeltaPatchBuildParams,
+    I18nSubtitleTimingDeltaPatchDiffEntry, I18nSubtitleTimingDeltaPatchDiffKind,
+    I18nSubtitleTimingDeltaPatchSnapshot, I18nSubtitleTimingDeltaPatchStats,
+    I18nSubtitleTimingDeltaPatchStoreAuditOptions, I18nSubtitleTimingDeltaPatchStoreAuditReport,
+    I18nSubtitleTimingDeltaPatchStoreDiffOptions, I18nSubtitleTimingDeltaPatchStoreDiffReport,
+    I18nSubtitleTimingDeltaPatchStoreFileCheck, I18nSubtitleTimingDeltaPatchStoreInspectOptions,
+    I18nSubtitleTimingDeltaPatchStoreInspectReport,
+    I18nSubtitleTimingDeltaPatchStoreIntegrityStatus,
+    I18nSubtitleTimingDeltaPatchStoreOutputFormat,
+    I18nSubtitleTimingDeltaPatchStoreQuarantineOptions,
+    I18nSubtitleTimingDeltaPatchStoreQuarantineReport,
+    I18nSubtitleTimingDeltaPatchStoreReplayOptions, I18nSubtitleTimingDeltaPatchStoreReplayReport,
+    I18nSubtitleTimingDeltaPatchStoreRollbackOptions,
+    I18nSubtitleTimingDeltaPatchStoreRollbackReport,
+    I18nSubtitleTimingDeltaPatchStoreVerifyOptions, I18nSubtitleTimingDeltaPatchStoreVerifyReport,
+    I18nSubtitleTimingDeltaPatchSummary, I18nSubtitleTimingDeltaPreflightAudit,
+    I18nSubtitleTimingDeltaPreflightVerdict, I18nSubtitleTimingLineDelta,
+    I18nSubtitleTimingLineSpec, I18nSubtitleTimingProtectedOpKind, I18nSubtitleTrackTimingSpec,
+    audit_i18n_subtitle_timing_delta_patch_store_cli,
+    compute_i18n_subtitle_timing_delta_patch_diff, diff_i18n_subtitle_timing_delta_patch_store_cli,
+    i18n_subtitle_timing_delta_patch_history_file_name,
+    i18n_subtitle_timing_delta_patch_store_usage_text,
+    inspect_i18n_subtitle_timing_delta_patch_store_cli,
+    parse_i18n_subtitle_timing_baseline_auto_str, parse_i18n_subtitle_timing_baseline_from_ron,
+    parse_i18n_subtitle_timing_delta_patch_history_sequence,
+    parse_i18n_subtitle_timing_snapshot_from_ron,
+    quarantine_i18n_subtitle_timing_delta_patch_store_cli,
+    replay_i18n_subtitle_timing_delta_patch_store_cli,
+    rollback_i18n_subtitle_timing_delta_patch_store_cli,
+    run_i18n_subtitle_timing_delta_patch_store_subcommand,
+    save_i18n_subtitle_timing_delta_patch_snapshot,
+    serialize_i18n_subtitle_timing_baseline_to_canonical_ron,
+    serialize_i18n_subtitle_timing_snapshot_to_canonical_ron,
+    validate_i18n_subtitle_timing_approval_token, validate_i18n_subtitle_timing_delta_patch_id,
+    validate_i18n_subtitle_timing_line_key, validate_i18n_subtitle_timing_locale_tag,
+    validate_i18n_subtitle_timing_scene_id, verify_i18n_subtitle_timing_delta_patch_store_cli,
+    write_i18n_subtitle_timing_delta_patch_atomic_lf,
 };
 pub use crate::i18n_variant_audit_cli::{
     CustomFallbackChainAssetOutcome, CustomFallbackChainAuditReport,
@@ -1628,6 +1702,12 @@ pub const EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 156;
 pub const EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 157;
 /// Mod 热重载计划增量补丁存储 IO、参数、格式或存储读写错误退出码。
 pub const EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 158;
+/// 本地化字幕与口型时序增量补丁存储完整性、BLAKE3 哈希或审计链校验失败退出码。
+pub const EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 159;
+/// 本地化字幕与口型时序增量补丁存储策略、受保护场景、锁定语种、字幕时序/CPS/口型同步或审批门禁拦截退出码。
+pub const EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 160;
+/// 本地化字幕与口型时序增量补丁存储 IO、参数、格式或存储读写错误退出码。
+pub const EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 161;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2290,6 +2370,21 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    /// 本地化字幕与口型时序增量补丁存储完整性、BLAKE3 或审计链校验失败（退出码 `159`）。
+    I18nSubtitleTimingDeltaPatchStoreVerifyFailed {
+        code: &'static str,
+        report: String,
+    },
+    /// 本地化字幕与口型时序增量补丁存储策略/预检/受保护场景/锁定语种/CPS/口型同步/审批门禁拦截（退出码 `160`）。
+    I18nSubtitleTimingDeltaPatchStoreAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    /// 本地化字幕与口型时序增量补丁存储 IO、参数、格式或存储读写错误（退出码 `161`）。
+    I18nSubtitleTimingDeltaPatchStoreIoOrFormatError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2581,6 +2676,15 @@ impl HubError {
             Self::ModHotReloadPlanDeltaPatchStoreIoOrFormatError { .. } => {
                 EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
             }
+            Self::I18nSubtitleTimingDeltaPatchStoreVerifyFailed { .. } => {
+                EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_VERIFY_FAILED
+            }
+            Self::I18nSubtitleTimingDeltaPatchStoreAuditViolation { .. } => {
+                EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_AUDIT_VIOLATION
+            }
+            Self::I18nSubtitleTimingDeltaPatchStoreIoOrFormatError { .. } => {
+                EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
+            }
         }
     }
 }
@@ -2744,7 +2848,10 @@ impl fmt::Display for HubError {
             | Self::I18nPluralRuleDeltaPatchStoreIoOrFormatError { report, .. }
             | Self::ModHotReloadPlanDeltaPatchStoreVerifyFailed { report, .. }
             | Self::ModHotReloadPlanDeltaPatchStoreAuditViolation { report, .. }
-            | Self::ModHotReloadPlanDeltaPatchStoreIoOrFormatError { report, .. } => {
+            | Self::ModHotReloadPlanDeltaPatchStoreIoOrFormatError { report, .. }
+            | Self::I18nSubtitleTimingDeltaPatchStoreVerifyFailed { report, .. }
+            | Self::I18nSubtitleTimingDeltaPatchStoreAuditViolation { report, .. }
+            | Self::I18nSubtitleTimingDeltaPatchStoreIoOrFormatError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -2936,6 +3043,9 @@ where
         "i18n-plural-rule-delta-patch-store" => {
             crate::i18n_plural_rule_delta_patch_store_cli::run_i18n_plural_rule_delta_patch_store_subcommand(rest)
         }
+        "i18n-subtitle-timing-delta-patch-store" => {
+            crate::i18n_subtitle_timing_delta_patch_store_cli::run_i18n_subtitle_timing_delta_patch_store_subcommand(rest)
+        }
         "mod-hot-reload-plan-delta-patch-store" => {
             crate::mod_hot_reload_plan_delta_patch_store_cli::run_mod_hot_reload_plan_delta_patch_store_subcommand(rest)
         }
@@ -3033,6 +3143,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-locale-catalog-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>|--from-seq <seq>] [--to <seq>|--to-seq <seq>] [--fail-on-change] [--fail-on-removed] [--fail-on-protected-change] [--fail-on-placeholder-drift] [--fail-on-audit-regression] [--fail-on-blocked] [--require-clean] [--fail-on-warnings] [--disallow-protected-change] [--disallow-placeholder-drift] [--disallow-locale-change] [--disallow-fallback-locale-change] [--disallow-catalog-id-change] [--max-findings <usize>] [--max-char-width <u32>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-locale-pref-store <inspect|verify|diff|audit|recover> [OPTIONS]",
         "  unbound-engine-hub i18n-plural-rule-delta-patch-store <inspect|verify|diff|audit|replay|rollback|quarantine> (<store_dir> | --store <store_dir>) [OPTIONS]",
+        "  unbound-engine-hub i18n-subtitle-timing-delta-patch-store <inspect|verify|diff|audit|replay|rollback|quarantine> (<store_dir> | --store <store_dir>) [OPTIONS]",
         "  unbound-engine-hub mod-hot-reload-plan-delta-patch-store <inspect|verify|diff|audit|replay|rollback|quarantine> (<store_dir> | --store <store_dir>) [OPTIONS]",
         "  unbound-engine-hub mod-save-policy <evaluate-slot|evaluate-dir|evaluate-audit|quarantine-generate|quarantine-verify|summary> [OPTIONS]",
         "  unbound-engine-hub narrative-checkpoint <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <gen>] [--to <gen>] [--dry-run] [--max-checkpoints <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
@@ -4864,9 +4975,12 @@ mod tests {
         EXIT_I18N_LOCALE_PREF_STORE_IO_OR_FORMAT_ERROR, EXIT_I18N_LOCALE_PREF_STORE_VERIFY_FAILED,
         EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
-        EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_I18N_VARIANT_AUDIT_CONFLICT,
-        EXIT_I18N_VARIANT_AUDIT_COVERAGE, EXIT_I18N_VARIANT_AUDIT_FAILED,
-        EXIT_I18N_VARIANT_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_VERIFY_FAILED,
+        EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+        EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_VERIFY_FAILED,
+        EXIT_I18N_VARIANT_AUDIT_CONFLICT, EXIT_I18N_VARIANT_AUDIT_COVERAGE,
+        EXIT_I18N_VARIANT_AUDIT_FAILED, EXIT_I18N_VARIANT_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_I18N_VARIANT_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         EXIT_I18N_VARIANT_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_I18N_VARIANT_STORE_CORRUPTED,
         EXIT_I18N_VARIANT_STORE_FAILED, EXIT_I18N_VARIANT_STORE_NOT_FOUND, EXIT_INVALID_ARGS,
@@ -5283,6 +5397,9 @@ mod tests {
             EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_VERIFY_FAILED,
             EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_AUDIT_VIOLATION,
             EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+            EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_VERIFY_FAILED,
+            EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+            EXIT_I18N_SUBTITLE_TIMING_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
