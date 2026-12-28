@@ -16,6 +16,7 @@ pub mod occlusion;
 pub mod output;
 pub mod priority_group;
 pub mod reverb;
+pub mod reverb_impulse_tail_budgeter;
 pub mod reverb_zones;
 pub mod service;
 pub mod snapshot;
@@ -149,6 +150,11 @@ pub use reverb::{
     DEFAULT_REVERB_SMOOTHING_SECS, MultiObstacleEvaluation, OcclusionSmoother, ReverbBlendResult,
     ReverbPresetParams, ReverbZone, ReverbZoneShape, ReverbZoneSmoother, aggregate_obstacles,
     evaluate_reverb_zones, evaluate_reverb_zones_with_scratch,
+};
+pub use reverb_impulse_tail_budgeter::{
+    ActiveReverbTail, DEFAULT_MAX_ACTIVE_TAILS, DEFAULT_SILENCE_FLOOR_MDB,
+    REVERB_IMPULSE_TAIL_BUDGETER_HASH_DOMAIN, RT60_DECAY_MDB, ReverbBudgetError,
+    ReverbImpulseTailBudgeter, ReverbTailBudgetConfig, ReverbTailId, ReverbTailRequest,
 };
 pub use reverb_zones::{
     DEFAULT_REVERB_ZONE_SMOOTHING_SECS, MAX_REVERB_ZONE_SMOOTHING_SECS, ReverbZoneBounds,

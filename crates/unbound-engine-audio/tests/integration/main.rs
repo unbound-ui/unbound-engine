@@ -11,6 +11,7 @@ mod e4_timemachine_concurrency_doppler;
 mod footstep_surface_synth;
 mod perf05_zero_alloc;
 mod perf_zero_alloc_and_determinism;
+mod reverb_impulse_tail_budgeter_tests;
 mod sound_attenuation_cone_eval;
 mod sound_propagation_delay_queue_integration;
 mod sound_trigger_throttle_gate;
