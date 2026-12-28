@@ -48,6 +48,7 @@ pub mod notification_feed_coalescer;
 pub mod projection;
 pub mod prompt_glyph;
 pub mod quest;
+pub mod radial_cooldown_sweep_tracker;
 pub mod radial_wheel_controller;
 pub mod rich_text_bidi;
 pub mod runtime;
@@ -853,6 +854,11 @@ pub use quest::{
     QuestGraphDef, QuestInstanceState, QuestObjectiveDef, QuestOutcome, QuestRuntime,
     QuestStageDef, QuestStageKind, QuestStatus, QuestTransitionDef, ResolvedObjectiveView,
     ResolvedQuestView, validate_identifier, validate_loc_key,
+};
+pub use radial_cooldown_sweep_tracker::{
+    CooldownDisplayLabel, CooldownSlotConfig, RADIAL_COOLDOWN_SWEEP_PIE_PARTICIPANT_NAME,
+    RADIAL_COOLDOWN_SWEEP_TRACKER_HASH_DOMAIN, RadialCooldownSweepTracker, RadialSweepSnapshot,
+    SWEEP_ANGLE_MAX_MDEG, SWEEP_PROGRESS_MAX_BPS, SweepSource,
 };
 pub use radial_wheel_controller::{
     DEFAULT_HYSTERESIS_ANGLE_DEG, DEFAULT_INNER_CANCEL_RADIUS, DEFAULT_MAX_DEPTH,
