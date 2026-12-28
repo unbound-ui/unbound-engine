@@ -3,6 +3,7 @@ mod adversarial_assets;
 mod asset_cook_cache;
 mod asset_gc_planner;
 mod asset_pack_planner;
+mod asset_preload_manifest_planner;
 mod assets_perf_and_fault_injection;
 mod e2_bundle_diagnostics;
 mod e5_i18n_asset_variant;
