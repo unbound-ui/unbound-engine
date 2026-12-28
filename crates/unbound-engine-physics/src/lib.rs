@@ -7,6 +7,7 @@ pub mod destructible_structural_integrity_graph;
 pub mod determinism;
 pub mod explosion_blast_occlusion_solver;
 pub mod fracture_debris_budget;
+pub mod fracture_impulse_threshold_breaker;
 pub mod grapple_tether_constraint_solver;
 pub mod joints;
 pub mod kcc;
@@ -89,6 +90,15 @@ pub use fracture_debris_budget::{
     DEFAULT_SLEEP_SPEED_SQ_THRESHOLD, DebrisBudgetConfig, DebrisBudgetError, DebrisCategoryId,
     DebrisEntry, DebrisId, DebrisPriority, DebrisSpawnOutcome, DebrisState, DebrisStepReport,
     FRACTURE_DEBRIS_BUDGET_HASH_DOMAIN, FractureDebrisBudget,
+};
+pub use fracture_impulse_threshold_breaker::{
+    ActiveFragment, DEFAULT_CHILD_DAMAGE_CAPACITY_RETENTION_BPS,
+    DEFAULT_CHILD_THRESHOLD_RETENTION_BPS, DEFAULT_DAMAGE_SCALE_BPS, DEFAULT_MAX_ACTIVE_FRAGMENTS,
+    DEFAULT_MAX_EVENT_LOG_LEN, DEFAULT_MAX_FRACTURE_TIER, DEFAULT_MIN_IMPULSE_TO_DAMAGE_BPS,
+    FRACTURE_BPS_SCALE, FRACTURE_IMPULSE_THRESHOLD_BREAKER_HASH_DOMAIN, FracturableBodySpec,
+    FracturableBodyState, FractureBodyId, FractureBreakerConfig, FractureBreakerError,
+    FractureBreakerStats, FractureEvent, FractureEventKind, FractureImpulseThresholdBreaker,
+    FractureStepReport, FractureTriggerReason, FragmentEvictionReason, FragmentId, ImpulseSample,
 };
 pub use grapple_tether_constraint_solver::{
     GRAPPLE_TETHER_CONSTRAINT_SOLVER_HASH_DOMAIN, GrappleTetherConstraintSolver,

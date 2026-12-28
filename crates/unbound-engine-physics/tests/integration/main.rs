@@ -7,6 +7,7 @@ mod destructible_structural_integrity_graph_tests;
 mod e3_gameplay_kit;
 mod explosion_blast_occlusion_solver_tests;
 mod fracture_debris_budget;
+mod fracture_impulse_threshold_breaker;
 mod grapple_tether_constraint_solver_tests;
 mod hardening_determinism;
 mod kcc_locomotion;
