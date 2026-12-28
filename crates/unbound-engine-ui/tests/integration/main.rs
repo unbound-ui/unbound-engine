@@ -30,6 +30,7 @@ mod i18n_font_fallback_delta_patch_view;
 mod mod_i18n_overlay_delta_patch_view;
 mod mod_quarantine_delta_patch_view;
 mod mod_sandbox_attestation_delta_patch_view;
+mod narrative_quest_delta_patch_view;
 mod perf_06_zero_alloc;
 mod perf_zero_alloc_and_determinism;
 mod pie_viewport_passthrough;

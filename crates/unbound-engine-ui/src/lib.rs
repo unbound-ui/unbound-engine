@@ -35,6 +35,7 @@ pub mod narrative_hud_view;
 pub mod narrative_lint;
 pub mod narrative_media_delta_patch_view;
 pub mod narrative_media_subtitle_view;
+pub mod narrative_quest_delta_patch_view;
 pub mod nav_bridge;
 pub mod projection;
 pub mod prompt_glyph;
@@ -657,6 +658,39 @@ pub use narrative_media_subtitle_view::{
     format_narrative_media_subtitle_view_ron, format_narrative_media_subtitle_view_ron_into,
     parse_narrative_media_subtitle_view_json_strict,
     parse_narrative_media_subtitle_view_ron_strict,
+};
+pub use narrative_quest_delta_patch_view::{
+    NARRATIVE_QUEST_DELTA_PATCH_BATCH_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_PATCH_BATCH_TOKEN_DOMAIN, NARRATIVE_QUEST_DELTA_PATCH_BPS_SCALE,
+    NARRATIVE_QUEST_DELTA_PATCH_CONTENT_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_PATCH_DEFAULT_PAGE_SIZE, NARRATIVE_QUEST_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_PATCH_DIGEST_HEX_LEN, NARRATIVE_QUEST_DELTA_PATCH_ITEM_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_PATCH_MAX_ANNOTATIONS, NARRATIVE_QUEST_DELTA_PATCH_MAX_PAGE_SIZE,
+    NARRATIVE_QUEST_DELTA_PATCH_PAYLOAD_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_PATCH_STATE_DIGEST_DOMAIN, NARRATIVE_QUEST_DELTA_PATCH_TOKEN_DOMAIN,
+    NARRATIVE_QUEST_DELTA_PATCH_VIEW_DIGEST_DOMAIN,
+    NARRATIVE_QUEST_DELTA_PATCH_VIEW_SCHEMA_VERSION, NarrativeQuestDeltaAnnotationInput,
+    NarrativeQuestDeltaAnnotationView, NarrativeQuestDeltaApprovalPolicy,
+    NarrativeQuestDeltaBatchSummaryView, NarrativeQuestDeltaDecisionStateView,
+    NarrativeQuestDeltaFilter, NarrativeQuestDeltaGroupSummaryView, NarrativeQuestDeltaItemInput,
+    NarrativeQuestDeltaItemKind, NarrativeQuestDeltaItemView, NarrativeQuestDeltaOpKind,
+    NarrativeQuestDeltaPagination, NarrativeQuestDeltaPatchAction,
+    NarrativeQuestDeltaPatchActionOutcome, NarrativeQuestDeltaPatchBatchInput,
+    NarrativeQuestDeltaPatchCodecError, NarrativeQuestDeltaPatchError,
+    NarrativeQuestDeltaPatchIntent, NarrativeQuestDeltaPatchView,
+    NarrativeQuestDeltaPatchViewModel, NarrativeQuestDeltaSortOrder, NarrativeQuestDeltaStageKind,
+    NarrativeQuestDiffLineKind, NarrativeQuestDiffLineView, NarrativeQuestPolicyViolationLevel,
+    NarrativeQuestProtectionPolicy, NarrativeQuestRecordState, NarrativeQuestReviewPhase,
+    NarrativeQuestReviewStatus, NarrativeQuestReviewVerdict, NarrativeQuestRiskFlagView,
+    NarrativeQuestRiskKind, NarrativeQuestRollbackPreviewView, NarrativeQuestStageState,
+    compute_narrative_quest_delta_batch_token, compute_narrative_quest_delta_content_blake3_hex,
+    compute_narrative_quest_delta_decision_token, compute_narrative_quest_delta_payload_blake3_hex,
+    compute_narrative_quest_delta_view_digest, format_narrative_quest_delta_patch_summary,
+    format_narrative_quest_delta_patch_summary_into, format_narrative_quest_delta_patch_view_json,
+    format_narrative_quest_delta_patch_view_json_into, format_narrative_quest_delta_patch_view_ron,
+    format_narrative_quest_delta_patch_view_ron_into, is_valid_narrative_quest_digest_hex,
+    parse_narrative_quest_delta_patch_view_json_strict,
+    parse_narrative_quest_delta_patch_view_ron_strict,
 };
 pub use nav_bridge::{
     Spatial2DNavigator, SpatialFocusConfig, SpatialFocusNeighbors, SpatialFocusNode,
