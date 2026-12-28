@@ -31,6 +31,7 @@ pub mod schedule_dag;
 pub mod spatial;
 pub mod spatial_event_bus;
 pub mod state_schedule;
+pub mod status_effect_stack_ledger;
 pub mod time;
 pub mod time_machine;
 pub mod time_scale_scheduler;
@@ -165,6 +166,12 @@ pub use state_schedule::{
     StateLayerId, StateLifecyclePhase, StateScheduleBatch, StateScheduleError,
     StateScheduleOrchestrator, StateTransitionAudit, StateTransitionOp, StateTransitionQueue,
     StateTransitionRequest, TransitionArbitrationPolicy,
+};
+pub use status_effect_stack_ledger::{
+    ActiveEffectInstance, ApplyOutcome, DEFAULT_MAX_ENTITIES, DEFAULT_MAX_IMMUNITIES_PER_ENTITY,
+    DEFAULT_MAX_INSTANCES_PER_ENTITY, DEFAULT_MAX_REGISTERED_SPECS, EffectId, EffectSpec,
+    EffectTagId, ExclusiveGroupId, LedgerConfig, STATUS_EFFECT_STACK_LEDGER_HASH_DOMAIN,
+    SourceEntityId, StackRefreshPolicy, StatusEffectStackLedger, StatusEvent, TargetEntityId,
 };
 pub use time::{
     DEFAULT_FIXED_DT, DEFAULT_MAX_FRAME_DT, DEFAULT_MAX_SUBSTEPS, FixedStepAccumulator,
