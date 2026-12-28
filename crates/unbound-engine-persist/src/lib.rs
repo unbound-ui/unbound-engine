@@ -1,4 +1,5 @@
 pub mod audit;
+pub mod autosave_rotation_policy;
 pub mod canonical_ron;
 pub mod cloud_sync;
 pub mod config;
@@ -68,6 +69,11 @@ pub use audit::{
     SlotAuditEntry, SlotAuditStatus, SlotDryRunSummary, audit_envelopes_dry_run,
     audit_index_consistency, audit_slot_directory, audit_slot_directory_as,
     audit_slot_directory_with_codec, audit_slot_directory_with_index,
+};
+pub use autosave_rotation_policy::{
+    AUTOSAVE_ROTATION_POLICY_STATE_DOMAIN, AutosaveDecision, AutosavePolicyConfig,
+    AutosavePolicyError, AutosaveRotationPolicy, AutosaveSlotRecord, AutosaveTriggerReason,
+    DeferredAutosaveRequest, MAX_AUTOSAVE_RING_CAPACITY,
 };
 pub use canonical_ron::{
     CANONICAL_RON_INDENT, CANONICAL_RON_NEWLINE, CanonicalRonDocument, canonical_pretty_config,
