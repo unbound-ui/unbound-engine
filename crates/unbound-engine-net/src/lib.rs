@@ -4,6 +4,7 @@ pub mod delta_codec;
 pub mod desync_forensics;
 pub mod entity_interpolation;
 pub mod interest_management;
+pub mod jitter_buffer;
 pub mod lag_compensation;
 pub mod prediction_window;
 pub mod protocol;
@@ -69,6 +70,14 @@ pub use interest_management::{
     EntityReplicationCandidate, GridCell, InterestConfig, InterestError, InterestManager,
     InterestMode, MAX_ALLOWED_CLIENTS, MAX_ALLOWED_TRACKED_ENTITIES, NetEntityId,
     QuantizedPosition, ReplicationPriorityConfig,
+};
+pub use jitter_buffer::{
+    DEFAULT_EMA_ALPHA_PPM, DEFAULT_LATE_DROP_WINDOW_TICKS, DEFAULT_MAX_CAPACITY,
+    DEFAULT_MAX_DELAY_TICKS, DEFAULT_MIN_DELAY_TICKS, DEFAULT_STEP_DOWN_HOLD_TICKS,
+    DEFAULT_STEP_DOWN_THRESHOLD_MILLI, DEFAULT_STEP_UP_THRESHOLD_MILLI, JITTER_BUFFER_HASH_DOMAIN,
+    JITTER_MILLI_SCALE, JitterBuffer, JitterBufferConfig, JitterBufferError, JitterPacket,
+    JitterPushOutcome, JitterStats, MAX_ALLOWED_CAPACITY, MAX_ALLOWED_DELAY_TICKS,
+    MAX_ALLOWED_LATE_DROP_WINDOW_TICKS, seq_cmp,
 };
 pub use lag_compensation::{
     ALPHA_BPS_SCALE, DEFAULT_JITTER_TOLERANCE_TICKS, DEFAULT_LAG_HISTORY_CAPACITY,
