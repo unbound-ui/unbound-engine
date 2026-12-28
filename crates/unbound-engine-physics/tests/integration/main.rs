@@ -5,6 +5,7 @@ mod e3_gameplay_kit;
 mod hardening_determinism;
 mod kcc_locomotion;
 mod perf_zero_alloc;
+mod soft_body_chain;
 mod spatial_kcc_stress;
 mod vehicle_raycast_suspension;
 mod w5_ccd_batch_queries;
