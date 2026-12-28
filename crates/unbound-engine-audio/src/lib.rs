@@ -18,6 +18,7 @@ pub mod reverb;
 pub mod reverb_zones;
 pub mod service;
 pub mod snapshot;
+pub mod sound_attenuation_cone_eval;
 pub mod sound_bank;
 pub mod spatial;
 pub mod synth;
@@ -151,6 +152,13 @@ pub use service::{
 pub use snapshot::{
     AudioBusBlendedState, AudioBusSnapshot, AudioBusSnapshotState, AudioSnapshotBlender,
     MAX_SNAPSHOT_TRANSITION_SECS, MixerSnapshot, MixerSnapshotPreset,
+};
+pub use sound_attenuation_cone_eval::{
+    AttenuationConeProfile, AttenuationProfileId, CONE_COS_BPS_SCALE, ConeEvalInput,
+    ConeEvalOutput, DEFAULT_AIR_ABSORPTION_START_MM, DEFAULT_MAX_DIST_MM,
+    DEFAULT_MAX_LPF_CUTOFF_HZ, DEFAULT_MIN_DIST_MM, DEFAULT_MIN_LPF_CUTOFF_HZ, EmitterId,
+    MAX_ATTENUATION_GAIN_BPS, RolloffCurve, SOUND_ATTENUATION_CONE_EVAL_HASH_DOMAIN,
+    SoundAttenuationConeEvaluator,
 };
 pub use sound_bank::{
     BeatQuantizedScheduler, BlendContainer, BlendCurve, BlendLayer, DEFAULT_MAX_QUANTIZED_QUEUE,
