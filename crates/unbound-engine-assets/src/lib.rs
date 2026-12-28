@@ -1023,3 +1023,13 @@ pub use asset_gc_planner::{
     GcCycleIsland, GcDiagnostic, GcDiagnosticCode, GcDiagnosticSeverity, GcPlan, GcPolicy,
     GcSweepReceipt,
 };
+
+pub mod mod_asset_quota_enforcer;
+pub use mod_asset_quota_enforcer::{
+    DEFAULT_MOD_MAX_ACTIVE_MODS, DEFAULT_MOD_MAX_FILES_PER_MOD, DEFAULT_MOD_MAX_SINGLE_FILE_BYTES,
+    DEFAULT_MOD_MAX_TOTAL_BYTES_PER_MOD, DEFAULT_QUOTA_RESERVED_EXACT_PATHS,
+    DEFAULT_QUOTA_RESERVED_PREFIXES, MOD_ASSET_QUOTA_ENFORCER_SCHEMA_VERSION,
+    MOD_ASSET_QUOTA_ENFORCER_STATE_HASH_DOMAIN, ModAssetMountEntry, ModAssetQuotaEnforcer,
+    ModAssetQuotaEnforcerSnapshot, ModAssetQuotaError, ModQuotaPolicy, ModQuotaReport,
+    ModQuotaUsage, QuotaViolationKind, QuotaViolationRecord, normalize_mod_virtual_path,
+};
