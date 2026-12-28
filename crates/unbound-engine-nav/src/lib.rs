@@ -9,6 +9,7 @@ pub mod formation;
 pub mod navmesh;
 pub mod off_mesh_link;
 pub mod path_corridor;
+pub mod patrol_route_scheduler;
 pub mod region_graph;
 pub mod scheduler;
 pub mod tactical_influence;
@@ -72,6 +73,11 @@ pub use path_corridor::{
     CorridorMoveOutcome, CorridorMoveStatus, CorridorNavTopology, CorridorOffMeshTransition,
     CorridorOptimizationOutcome, CorridorPolyId, CorridorPolygon, CorridorPortal, PathCorridor,
     PathCorridorConfig, PathCorridorError, PathCorridorManager, QuantizedPoint3,
+};
+pub use patrol_route_scheduler::{
+    PatrolAgentId, PatrolAgentState, PatrolAnchorPolicy, PatrolDirection, PatrolLoopMode,
+    PatrolPhase, PatrolReturnAnchor, PatrolRoute, PatrolRouteId, PatrolRouteScheduler,
+    PatrolSchedulerError, PatrolTransitionEvent, PatrolWaypoint,
 };
 pub use region_graph::{
     DEFAULT_REGION_CHUNK_SIZE, HierarchicalRegionGraph, NO_REGION, RegionGraphError,
