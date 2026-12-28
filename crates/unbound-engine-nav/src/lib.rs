@@ -10,6 +10,7 @@ pub mod nav_chokepoint_queue_arbiter;
 pub mod nav_congestion_reroute_planner;
 pub mod nav_escort_leash_tether_planner;
 pub mod nav_flank_slot_allocator;
+pub mod nav_formation_slot_rebalancer;
 pub mod nav_jump_link_reservation;
 pub mod navmesh;
 pub mod off_mesh_link;
@@ -75,6 +76,10 @@ pub use nav_escort_leash_tether_planner::{
 pub use nav_flank_slot_allocator::{
     FULL_CIRCLE_MDEG, FlankRingConfig, FlankSlotAssignment, NavFlankSlotAllocator, SlotRingTier,
     TRIG_SCALE,
+};
+pub use nav_formation_slot_rebalancer::{
+    FormationRebalanceError, FormationSlotId, FormationSlotSpec, NavFormationSlotRebalancer,
+    SlotAssignment, SquadMemberId, SquadMemberState,
 };
 pub use nav_jump_link_reservation::{
     LinkReservationPolicy, LinkReservationPolicyError,

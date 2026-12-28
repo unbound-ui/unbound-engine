@@ -23,6 +23,7 @@ mod nav_chokepoint_queue_arbiter_integration;
 mod nav_congestion_reroute_planner;
 mod nav_escort_leash_tether_planner_tests;
 mod nav_flank_slot_allocator_integration;
+mod nav_formation_slot_rebalancer_tests;
 mod nav_jump_link_reservation_tests;
 mod off_mesh_link;
 mod path_corridor;
