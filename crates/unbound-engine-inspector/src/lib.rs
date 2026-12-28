@@ -9,6 +9,7 @@ pub mod i18n_font_fallback_delta_patch_panel;
 pub mod i18n_font_fallback_panel;
 pub mod i18n_font_locale_panel;
 pub mod i18n_glossary_term_panel;
+pub mod i18n_key_coverage_panel;
 pub mod i18n_locale_catalog_delta_patch_panel;
 pub mod i18n_plural_rule_delta_patch_panel;
 pub mod i18n_qa_panel;
@@ -191,6 +192,16 @@ pub use i18n_glossary_term_panel::{
     I18nGlossaryTermVersionDiff, classify_glossary_alert_severity,
     classify_glossary_recovery_severity, classify_glossary_rule_severity,
     classify_glossary_verdict_severity, diff_i18n_glossary_term_panel_snapshots,
+};
+pub use i18n_key_coverage_panel::{
+    CoverageAuditSnapshot, CoverageSeverity, CoverageThresholdConfig, DEFAULT_BASELINE_LOCALE,
+    DEFAULT_FAIL_COVERAGE_PERMILLE, DEFAULT_MAX_DIAGNOSTICS, DEFAULT_WARN_COVERAGE_PERMILLE,
+    I18N_KEY_COVERAGE_PANEL_SCHEMA_VERSION, I18N_KEY_COVERAGE_PERMILLE_SCALE,
+    I18N_KEY_COVERAGE_SNAPSHOT_DIGEST_DOMAIN, I18N_KEY_COVERAGE_STATE_HASH_DOMAIN,
+    I18nCoveragePanelError, I18nKeyCoveragePanel, LocKeyId,
+    LocaleCoverageRow as I18nKeyLocaleCoverageRow, LocaleKeyEntry, LocaleTag,
+    PlaceholderMismatchDetail, compute_key_coverage_permille, extract_placeholders,
+    is_suspected_raw_key_leak,
 };
 pub use i18n_locale_catalog_delta_patch_panel::{
     I18N_LOCALE_CATALOG_DELTA_PATCH_DIFF_DIGEST_DOMAIN,

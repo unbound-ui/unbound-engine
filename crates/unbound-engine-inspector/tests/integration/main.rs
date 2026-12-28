@@ -7,6 +7,7 @@ mod i18n_font_fallback_delta_patch_panel;
 mod i18n_font_fallback_panel;
 mod i18n_font_locale_panel;
 mod i18n_glossary_term_panel;
+mod i18n_key_coverage_panel;
 mod i18n_locale_catalog_delta_patch_panel;
 mod i18n_plural_rule_delta_patch_panel;
 mod i18n_qa_panel;
