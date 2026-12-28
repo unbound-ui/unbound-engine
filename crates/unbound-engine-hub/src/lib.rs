@@ -24,6 +24,7 @@ mod mod_audit;
 mod mod_bundle_cli;
 pub mod mod_capability_policy_store_cli;
 mod mod_cli;
+mod mod_compat_matrix_cli;
 mod mod_delta_bundle_cli;
 mod mod_dependency_lock_patch_store_cli;
 mod mod_hot_reload_plan_delta_patch_store_cli;
@@ -607,6 +608,15 @@ pub use crate::mod_capability_policy_store_cli::{
 pub use crate::mod_cli::{
     MOD_VALIDATE_JSON_SCHEMA_VERSION, MOD_VERIFY_JSON_SCHEMA_VERSION, ModValidateCliReport,
     ModVerifyCliReport, validate_mod_dir_cli, verify_mod_dir_cli,
+};
+pub use crate::mod_compat_matrix_cli::{
+    MAX_MOD_COMPAT_FILES_PER_MOD, MAX_MOD_COMPAT_MODS, MAX_MOD_COMPAT_NESTING_DEPTH,
+    MAX_MOD_COMPAT_WALK_DEPTH, MOD_COMPAT_MATRIX_INVENTORY_DIGEST_DOMAIN,
+    MOD_COMPAT_MATRIX_JSON_SCHEMA_VERSION, MOD_COMPAT_MATRIX_REPORT_DIGEST_DOMAIN,
+    MOD_COMPAT_MATRIX_RUNNER_STATE_DOMAIN, ModCompatFinding, ModCompatIssueKind,
+    ModCompatMatrixOptions, ModCompatMatrixReport, ModCompatMatrixRunner, ModCompatModSummary,
+    ModCompatOutputFormat, ModDisableRecommendation, ModPairCompatEntry, ModPairCompatStatus,
+    ModVfsOverlapHotspot, analyze_mod_compat_matrix_path, mod_compat_matrix_usage_text,
 };
 pub use crate::mod_delta_bundle_cli::{
     MAX_MOD_DELTA_BUNDLE_CLI_FILE_BYTES, MOD_DELTA_BUNDLE_APPLY_CLI_DIGEST_DOMAIN,
@@ -1819,6 +1829,9 @@ pub const EXIT_ASSET_GRAPH_AUDIT_MALFORMED: u8 = 176;
 pub const EXIT_ASSET_AUDIT_VIOLATION: u8 = 177;
 pub const EXIT_ASSET_AUDIT_IO_ERROR: u8 = 178;
 pub const EXIT_ASSET_AUDIT_MALFORMED: u8 = 179;
+pub const EXIT_MOD_COMPAT_CONFLICT: u8 = 180;
+pub const EXIT_MOD_COMPAT_IO_ERROR: u8 = 181;
+pub const EXIT_MOD_COMPAT_MALFORMED: u8 = 182;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2571,6 +2584,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModCompatConflict {
+        code: &'static str,
+        report: String,
+    },
+    ModCompatIoError {
+        code: &'static str,
+        report: String,
+    },
+    ModCompatMalformed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2895,6 +2920,9 @@ impl HubError {
             Self::AssetAuditViolation { .. } => EXIT_ASSET_AUDIT_VIOLATION,
             Self::AssetAuditIoError { .. } => EXIT_ASSET_AUDIT_IO_ERROR,
             Self::AssetAuditMalformed { .. } => EXIT_ASSET_AUDIT_MALFORMED,
+            Self::ModCompatConflict { .. } => EXIT_MOD_COMPAT_CONFLICT,
+            Self::ModCompatIoError { .. } => EXIT_MOD_COMPAT_IO_ERROR,
+            Self::ModCompatMalformed { .. } => EXIT_MOD_COMPAT_MALFORMED,
         }
     }
 }
@@ -3079,7 +3107,10 @@ impl fmt::Display for HubError {
             | Self::AssetGraphAuditMalformed { report, .. }
             | Self::AssetAuditViolation { report, .. }
             | Self::AssetAuditIoError { report, .. }
-            | Self::AssetAuditMalformed { report, .. } => {
+            | Self::AssetAuditMalformed { report, .. }
+            | Self::ModCompatConflict { report, .. }
+            | Self::ModCompatIoError { report, .. }
+            | Self::ModCompatMalformed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -3151,6 +3182,7 @@ where
         "replay-verify" => crate::replay_verify_cli::run_replay_verify(rest),
         "asset-audit" => crate::asset_audit_cli::run_asset_audit(rest),
         "asset-graph-audit" => crate::asset_graph_audit_cli::run_asset_graph_audit(rest),
+        "mod-compat-matrix" => crate::mod_compat_matrix_cli::run_mod_compat_matrix(rest),
         "snapshot-diff" => crate::snapshot_diff_cli::run_snapshot_diff(rest),
         "examples" => run_examples(rest),
         "doctor" => run_doctor(rest, false),
@@ -3325,6 +3357,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub replay-verify <target_path> [--expected-digest <hex>] [--max-tick-gap <ticks>] [--strict-schema <version>] [--fail-on-warning] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub asset-audit <project_dir> [--strict-orphans] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub asset-graph-audit <manifest_path> [--max-budget-bytes <bytes>] [--format text|markdown|json] [--markdown] [--json]",
+        "  unbound-engine-hub mod-compat-matrix <mods_dir> [--fail-on-overlap] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub snapshot-diff <base_snapshot> <target_snapshot> [--format text|markdown|json] [--markdown] [--json] [--fail-on-diff]",
         "  unbound-engine-hub examples [--json]",
         "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
@@ -5228,7 +5261,8 @@ mod tests {
         EXIT_I18N_VARIANT_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         EXIT_I18N_VARIANT_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_I18N_VARIANT_STORE_CORRUPTED,
         EXIT_I18N_VARIANT_STORE_FAILED, EXIT_I18N_VARIANT_STORE_NOT_FOUND, EXIT_INVALID_ARGS,
-        EXIT_IO, EXIT_MOD_DELTA_BUNDLE_CHANGES, EXIT_MOD_DELTA_BUNDLE_FAILED,
+        EXIT_IO, EXIT_MOD_COMPAT_CONFLICT, EXIT_MOD_COMPAT_IO_ERROR, EXIT_MOD_COMPAT_MALFORMED,
+        EXIT_MOD_DELTA_BUNDLE_CHANGES, EXIT_MOD_DELTA_BUNDLE_FAILED,
         EXIT_MOD_DELTA_BUNDLE_REJECTED, EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_MOD_I18N_CONFLICT,
@@ -5668,6 +5702,9 @@ mod tests {
             EXIT_ASSET_AUDIT_VIOLATION,
             EXIT_ASSET_AUDIT_IO_ERROR,
             EXIT_ASSET_AUDIT_MALFORMED,
+            EXIT_MOD_COMPAT_CONFLICT,
+            EXIT_MOD_COMPAT_IO_ERROR,
+            EXIT_MOD_COMPAT_MALFORMED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
