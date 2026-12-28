@@ -43,6 +43,7 @@ mod narrative_quest_delta_patch;
 mod patch_bundle_and_closure;
 mod r4_env_assets;
 mod streaming_and_bundle_verify;
+mod streaming_eviction;
 mod streaming_prefetch;
 mod value_bridge;
 mod w5_virtual_mounts_and_impact;

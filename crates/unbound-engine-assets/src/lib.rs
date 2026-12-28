@@ -981,3 +981,16 @@ pub use streaming_prefetch::{
     PrefetchSchedulerSnapshot, PrefetchSchedulerStats, PrefetchTickDispatchPlan,
     STREAMING_PREFETCH_PLAN_HASH_DOMAIN, STREAMING_PREFETCH_STATE_HASH_DOMAIN,
 };
+
+pub mod streaming_eviction;
+pub use streaming_eviction::{
+    BudgetPressureDiagnostic, BudgetPressureSeverity, DEFAULT_PROTECTED_REF_COUNT_THRESHOLD,
+    DEFAULT_STREAMING_HARD_BUDGET_BYTES, DEFAULT_STREAMING_HIGH_WATERMARK_BYTES,
+    DEFAULT_STREAMING_LOW_WATERMARK_BYTES, DEFAULT_STREAMING_MAX_BYTES_PER_TICK,
+    DISTANCE_QUANTIZATION_SCALE, DeferredLoadRecord, EvictedAssetRecord, ResidentAssetRecord,
+    STREAMING_EVICTION_PLAN_HASH_DOMAIN, STREAMING_EVICTION_STATE_HASH_DOMAIN, ScheduledLoadRecord,
+    StreamingDeferReason, StreamingDispatchKey, StreamingEnqueueOutcome,
+    StreamingEvictionAuditEntry, StreamingEvictionConfig, StreamingEvictionError,
+    StreamingEvictionPlanner, StreamingEvictionReason, StreamingEvictionSnapshot,
+    StreamingEvictionTickPlan, StreamingLoadRequest, StreamingLoadTier, quantize_distance_score,
+};
