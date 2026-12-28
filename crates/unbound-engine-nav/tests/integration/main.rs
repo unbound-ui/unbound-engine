@@ -21,6 +21,7 @@ mod e2_nav_bake_integrity;
 mod e4_time_machine_avoidance_carving;
 mod nav_chokepoint_queue_arbiter_integration;
 mod nav_congestion_reroute_planner;
+mod nav_door_clearance_reservation_arbiter;
 mod nav_dynamic_bridge_gate_arbiter_integration;
 mod nav_escort_leash_tether_planner_tests;
 mod nav_flank_slot_allocator_integration;
