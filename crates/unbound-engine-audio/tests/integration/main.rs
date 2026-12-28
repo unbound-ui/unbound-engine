@@ -6,6 +6,8 @@ mod perf_zero_alloc_and_determinism;
 mod w5_dsp_and_snapshots;
 mod w5_reverb_and_occlusion;
 mod w5_spatial_doppler_groups;
+mod wf2_sound_bank_quantizer;
+mod wf2_voice_arbiter_spatial_solver;
 
 use std::alloc::{GlobalAlloc, Layout, System as SystemAlloc};
 use std::cell::Cell;

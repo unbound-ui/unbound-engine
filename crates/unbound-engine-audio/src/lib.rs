@@ -11,9 +11,11 @@ pub mod reverb;
 pub mod reverb_zones;
 pub mod service;
 pub mod snapshot;
+pub mod sound_bank;
 pub mod spatial;
 pub mod synth;
 pub mod telemetry;
+pub mod voice_arbiter;
 
 use std::marker::PhantomData;
 
@@ -82,6 +84,16 @@ pub use snapshot::{
     AudioBusBlendedState, AudioBusSnapshot, AudioBusSnapshotState, AudioSnapshotBlender,
     MAX_SNAPSHOT_TRANSITION_SECS, MixerSnapshot, MixerSnapshotPreset,
 };
+pub use sound_bank::{
+    BeatQuantizedScheduler, BlendContainer, BlendCurve, BlendLayer, DEFAULT_MAX_QUANTIZED_QUEUE,
+    DEFAULT_QUANTIZER_BPM, DEFAULT_QUANTIZER_SUBDIVISIONS, DEFAULT_QUANTIZER_TICK_RATE_HZ,
+    DEFAULT_SOUND_BANK_SEED, DeterministicPrng, DispatchedTrigger, MAX_QUANTIZER_BPM,
+    MAX_QUANTIZER_SUBDIVISIONS, MAX_QUANTIZER_TICK_RATE_HZ, MAX_SOUND_GAIN, MAX_SOUND_PITCH_RATIO,
+    MIN_QUANTIZER_BPM, MIN_SOUND_PITCH_RATIO, QuantizeMode, QuantizedTriggerRequest,
+    QuantizerClockConfig, QueueOverflowPolicy, RandomContainer, ResolvedSound, ResolvedSoundLayer,
+    ScheduleOutcome, ScheduledTrigger, SequenceContainer, SequenceMode, SoundBank, SoundContainer,
+    SoundEntry, SoundEvalContext, SwitchContainer,
+};
 pub use spatial::{
     DEFAULT_ATTENUATION_ROLLOFF, DEFAULT_DOPPLER_FACTOR, DEFAULT_MAX_DOPPLER_PITCH,
     DEFAULT_MIN_DOPPLER_PITCH, DEFAULT_SPEED_OF_SOUND_MPS, DopplerConfig, DopplerEvaluation,
@@ -94,6 +106,17 @@ pub use synth::{
     DEFAULT_SAMPLE_RATE_HZ, Envelope, ProceduralSynth, SfxPatch, SfxVoiceSpec, Waveform,
 };
 pub use telemetry::{AudioRejectionReason, AudioTelemetry, PlayedAudioRecord};
+pub use voice_arbiter::{
+    ActiveArbiterVoice, ConcurrencyGroupConfig, ConcurrencyGroupId, DEFAULT_ARBITER_FADE_OUT_MS,
+    DEFAULT_ARBITER_MAX_TOTAL_VOICES, DEFAULT_OCCLUSION_GAIN_EXPONENT, DEFAULT_OCCLUSION_MIN_GAIN,
+    DistanceAttenuationModel, DopplerRatioResult, DopplerSolverConfig, MAX_ARBITER_FADE_OUT_MS,
+    MAX_COALESCE_GAIN_BOOST, MIN_ARBITER_FADE_OUT_MS, OcclusionDspMapping, OcclusionDspTarget,
+    SpatialAcousticsInput, SpatialAcousticsSolution, SpatialAcousticsSolver, TriggerDeduplicator,
+    TriggerDeduplicatorTelemetry, TriggerKey, TriggerThrottleDecision, TriggerThrottlePolicy,
+    VoiceAdmissionDecision, VoiceAdmissionRequest, VoiceArbiter, VoiceArbiterConfig,
+    VoiceArbiterTelemetry, VoiceId, VoiceRejectReason, VoiceStealPolicy, ms_to_sample_frames,
+    ms_to_ticks, solve_doppler_ratio,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioMixerState {

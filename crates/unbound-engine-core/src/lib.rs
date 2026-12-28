@@ -26,6 +26,7 @@ pub mod scene;
 pub mod schedule_conditions;
 pub mod schedule_dag;
 pub mod spatial;
+pub mod state_schedule;
 pub mod time;
 pub mod time_machine;
 pub mod timer;
@@ -126,6 +127,12 @@ pub use schedule_dag::{
 pub use spatial::{
     CircleBody, SpatialHashGrid, SpatialHashGrid2D, SpatialHashGrid3D, resolve_circle_overlap,
     segment_circle_hit, solve_circle_separations, solve_circle_separations_with_scratch,
+};
+pub use state_schedule::{
+    DEFAULT_MAX_TRANSITION_CHAIN_DEPTH, StateDefinition, StateFrameSchedulePlan, StateId,
+    StateLayerId, StateLifecyclePhase, StateScheduleBatch, StateScheduleError,
+    StateScheduleOrchestrator, StateTransitionAudit, StateTransitionOp, StateTransitionQueue,
+    StateTransitionRequest, TransitionArbitrationPolicy,
 };
 pub use time::{
     DEFAULT_FIXED_DT, DEFAULT_MAX_FRAME_DT, DEFAULT_MAX_SUBSTEPS, FixedStepAccumulator,

@@ -1,3 +1,4 @@
+pub mod additive_blend_mask;
 pub mod blend_tree;
 pub mod clip;
 pub mod curve;
@@ -16,12 +17,20 @@ pub mod mixer;
 pub mod plugin;
 pub mod pose;
 pub mod root_motion;
+pub mod root_motion_timeline;
 pub mod skeleton;
 pub mod snapshot;
 pub mod state_machine;
 pub mod sync_group;
 pub mod tween;
 
+pub use additive_blend_mask::{
+    AdditiveBlendMaskError, BoneHierarchyTable, BoneMaskBuilder, HierarchicalBoneMask,
+    LAYERED_BLEND_SNAPSHOT_VERSION, LayeredBlendOrderKey, LayeredPoseBlendOutput,
+    LayeredPoseBlendSnapshot, LayeredPoseBlendSolver, MAX_WEIGHT_BPS, PoseBlendLayer,
+    align_quat_hemisphere, blake3_layered_pose_hash, canonicalize_hemisphere_quat,
+    sanitize_weight_f32, stable_bone_id_from_name, weight_bps_to_f32, weight_f32_to_bps,
+};
 pub use blend_tree::{
     BlendSample1D, BlendSample2D, BlendSampleWeight, BlendSpace1D, BlendTree1D, BlendTree2D,
     blend_clips_weighted, blend_clips_weighted_into,
@@ -101,6 +110,15 @@ pub use pose::{BoneSocket, BoneSocketSet, SkeletonPose, normal_matrix_from_mat4}
 pub use root_motion::{
     RootMotionConfig, RootMotionDelta, RootMotionKccHandoff, extract_clip_root_motion,
     extract_yaw_radians, strip_root_motion_from_pose, wrap_angle_radians,
+};
+pub use root_motion_timeline::{
+    DEFAULT_TIMELINE_HISTORY_TICKS, MAX_TIMELINE_HISTORY_TICKS, RollbackReport,
+    RootMotionAccumulator, RootMotionBlendMode, RootMotionExtractionPolicy, RootMotionRotationMode,
+    RootMotionTimelineConfig, RootMotionTimelineError, RootMotionTimelineSnapshot,
+    RootMotionTimelineSolver, RootMotionTransformDelta, TimelineCheckpoint, TimelineEventRecord,
+    TimelineStepInput, TimelineStepOutput, WeightedRootMotionContribution,
+    blend_weighted_root_motion, canonicalize_unit_quat, extract_clip_root_motion_with_policy,
+    extract_pose_pair_root_motion, unwrap_yaw_sequence,
 };
 pub use skeleton::{
     BoundsMode, Joint, JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc,
