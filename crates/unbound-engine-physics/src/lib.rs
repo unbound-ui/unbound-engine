@@ -1,3 +1,4 @@
+pub mod ccd_batch_query;
 pub mod determinism;
 pub mod joints;
 pub mod kcc;
@@ -13,6 +14,13 @@ pub mod trigger_volume;
 pub mod types;
 pub mod world;
 
+pub use ccd_batch_query::{
+    CcdBatchConfig, CcdBatchQueryPipeline, CcdBatchQueryRequest, CcdBatchTickReport,
+    CcdColliderRecord, CcdColliderShape, CcdHitMode, CcdQueryError, CcdQueryFilter, CcdQueryKind,
+    CcdQueryOutcome, CcdQueryResult, CcdSweepHit, DEFAULT_MAX_QUERIES_PER_TICK,
+    NonFiniteInputPolicy, TOI_QUANTIZATION_SCALE, digest_ccd_batch_results,
+    digest_ccd_batch_results_hex, quantize_toi,
+};
 pub use determinism::{
     DeterminismGuardError, det_acos, det_atan2, det_cos, det_extract_twist_angle,
     det_quat_from_axis_angle, det_sin, det_sqrt, is_enhanced_determinism_enabled,
@@ -77,7 +85,10 @@ mod tests {
         let _subsystem = PhysicsSubsystem;
         let clock = FixedTimestepClock::default();
         assert!(clock.fixed_dt() > 0.0);
-        assert!(is_enhanced_determinism_enabled());
+        assert_eq!(
+            is_enhanced_determinism_enabled(),
+            cfg!(feature = "enhanced-determinism")
+        );
     }
 
     #[test]
