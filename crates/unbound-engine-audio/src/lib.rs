@@ -6,6 +6,7 @@ pub mod doppler_emitter;
 pub mod dsp;
 pub mod ducking;
 pub mod dynamic_music_director;
+pub mod footstep_surface_synth;
 pub mod mixer_snapshot;
 pub mod music;
 pub mod occlusion;
@@ -81,6 +82,16 @@ pub use dynamic_music_director::{
     MusicGridPosition, MusicQuantizeGrid, MusicSegmentDef, MusicSegmentId, MusicStemId,
     PendingSegmentTransition, SegmentQuantizeBoundary, StemTrackDef, StingerId, StingerTrigger,
     WEIGHT_BPS_MAX, hash_director_commands,
+};
+pub use footstep_surface_synth::{
+    DEFAULT_FOOTSTEP_BASE_GAIN, DEFAULT_FOOTSTEP_COOLDOWN_TICKS,
+    DEFAULT_FOOTSTEP_MAX_CONCURRENT_PER_TICK, DEFAULT_FOOTSTEP_MAX_PITCH,
+    DEFAULT_FOOTSTEP_MIN_PITCH, DEFAULT_FOOTSTEP_MIN_SPEED_GAIN_SCALE,
+    DEFAULT_FOOTSTEP_REFERENCE_SPEED, DEFAULT_FOOTSTEP_SEED, FOOTSTEP_SURFACE_SYNTH_HASH_DOMAIN,
+    FootstepConfig, FootstepDispatchCommand, FootstepEmitterId, FootstepSurfaceScheduler,
+    FootstepSynthError, FootstepTriggerRequest, FootstepVariantSet, MAX_ALLOWED_FOOTSTEP_PITCH,
+    MAX_FOOTSTEP_GAIN, MAX_FOOTSTEP_REFERENCE_SPEED, MIN_ALLOWED_FOOTSTEP_PITCH,
+    MIN_FOOTSTEP_REFERENCE_SPEED, SurfaceMaterialId,
 };
 pub use mixer_snapshot::{
     ActiveSnapshotLayer, BusMixParams, DEFAULT_BUS_GAIN_DB, DEFAULT_HPF_FREQ_HZ,

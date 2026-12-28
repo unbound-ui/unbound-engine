@@ -5,6 +5,7 @@ mod dynamic_music_director;
 mod e2_mixer_snapshot;
 mod e3_spatial_mixer_presets;
 mod e4_timemachine_concurrency_doppler;
+mod footstep_surface_synth;
 mod perf05_zero_alloc;
 mod perf_zero_alloc_and_determinism;
 mod w5_dsp_and_snapshots;
