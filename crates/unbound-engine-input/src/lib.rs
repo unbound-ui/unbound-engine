@@ -7,6 +7,7 @@ pub mod error;
 pub mod frame_injector;
 pub mod gamepad;
 pub mod haptics;
+pub mod haptics_scheduler;
 pub mod input_buffer;
 pub mod macro_injector;
 pub mod motion_input;
@@ -55,6 +56,14 @@ pub use haptics::{
     DEFAULT_MAX_ACTIVE_HAPTIC_EFFECTS, HAPTIC_TRACE_MAGIC, HAPTIC_TRACE_VERSION, HapticCommand,
     HapticController, HapticTarget, HapticTrace, HapticTraceEntry, HapticTraceEvent,
     RumbleEnvelope, RumbleMotorLevel,
+};
+pub use haptics_scheduler::{
+    AdsrEnvelope, DEFAULT_DUCKING_GAIN, DEFAULT_DUCKING_PRIORITY_THRESHOLD,
+    DEFAULT_MAX_EVENTS_PER_SLOT, DEFAULT_PAUSE_TIMEOUT_TICKS, HapticChannel,
+    HapticDisconnectPolicy, HapticEventId, HapticEventRequest, HapticMixMode,
+    HapticSchedulerConfig, HapticSchedulerEvent, HapticWaveform, HapticWaveformScheduler,
+    HotplugReassignPolicy, KeyframeWaveform, PriorityDuckingConfig, SlotBindingState,
+    SlotHapticLimiter, WaveformKeyframe,
 };
 pub use input_buffer::{
     BufferedInput, DEFAULT_INPUT_BUFFER_CAPACITY, DEFAULT_INPUT_BUFFER_WINDOW, InputBuffer,
