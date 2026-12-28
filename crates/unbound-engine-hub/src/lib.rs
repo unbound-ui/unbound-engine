@@ -55,6 +55,7 @@ mod package;
 mod qa_farm;
 mod replay_diff;
 mod replay_mod_audit;
+mod replay_profile_cli;
 mod scaffold;
 mod stress;
 
@@ -1516,6 +1517,12 @@ pub use crate::replay_mod_audit::{
     load_mod_baseline_from_path, mod_mismatch_kind_name, mod_mismatch_policy_name,
     parse_mod_baseline_json, parse_mod_mismatch_policy,
 };
+pub use crate::replay_profile_cli::{
+    DEFAULT_REPLAY_PROFILE_MAX_TICK_GAP, REPLAY_PROFILE_BPS_SCALE, REPLAY_PROFILE_DIGEST_DOMAIN,
+    REPLAY_PROFILE_JSON_SCHEMA_VERSION, ReplayActionFrequency, ReplayProfileAnomaly,
+    ReplayProfileOptions, ReplayProfileOutputFormat, ReplayProfileReport, profile_replay_bytes,
+    profile_replay_file, profile_replay_path, replay_profile_usage_text,
+};
 pub use crate::scaffold::{
     MAX_TARGET_PATH_BYTES, STARTER_RUST_TOOLCHAIN_TOML, ScaffoldFailure, ScaffoldOptions,
     ScaffoldReport, ScaffoldTemplate, sanitize_project_name, scaffold_project,
@@ -1754,6 +1761,9 @@ pub const EXIT_MOD_SANDBOX_AUDIT_STORE_VERIFY_FAILED: u8 = 162;
 pub const EXIT_MOD_SANDBOX_AUDIT_STORE_AUDIT_VIOLATION: u8 = 163;
 /// Mod 沙箱审计存储 IO、参数、格式或存储读写错误退出码。
 pub const EXIT_MOD_SANDBOX_AUDIT_STORE_IO_OR_FORMAT_ERROR: u8 = 164;
+pub const EXIT_REPLAY_PROFILE_MALFORMED: u8 = 165;
+pub const EXIT_REPLAY_PROFILE_IO_ERROR: u8 = 166;
+pub const EXIT_REPLAY_PROFILE_ANOMALY: u8 = 167;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2446,6 +2456,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ReplayProfileMalformed {
+        code: &'static str,
+        report: String,
+    },
+    ReplayProfileIoError {
+        code: &'static str,
+        report: String,
+    },
+    ReplayProfileAnomaly {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2755,6 +2777,9 @@ impl HubError {
             Self::ModSandboxAuditStoreIoOrFormatError { .. } => {
                 EXIT_MOD_SANDBOX_AUDIT_STORE_IO_OR_FORMAT_ERROR
             }
+            Self::ReplayProfileMalformed { .. } => EXIT_REPLAY_PROFILE_MALFORMED,
+            Self::ReplayProfileIoError { .. } => EXIT_REPLAY_PROFILE_IO_ERROR,
+            Self::ReplayProfileAnomaly { .. } => EXIT_REPLAY_PROFILE_ANOMALY,
         }
     }
 }
@@ -2924,7 +2949,10 @@ impl fmt::Display for HubError {
             | Self::I18nSubtitleTimingDeltaPatchStoreIoOrFormatError { report, .. }
             | Self::ModSandboxAuditStoreVerifyFailed { report, .. }
             | Self::ModSandboxAuditStoreAuditViolation { report, .. }
-            | Self::ModSandboxAuditStoreIoOrFormatError { report, .. } => {
+            | Self::ModSandboxAuditStoreIoOrFormatError { report, .. }
+            | Self::ReplayProfileMalformed { report, .. }
+            | Self::ReplayProfileIoError { report, .. }
+            | Self::ReplayProfileAnomaly { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -2992,6 +3020,7 @@ where
         "bundle-diff" => crate::bundle::run_bundle_diff(rest),
         "replay-inspect" => run_replay_inspect(rest),
         "replay-diff" => run_replay_diff(rest),
+        "replay-profile" => crate::replay_profile_cli::run_replay_profile(rest),
         "examples" => run_examples(rest),
         "doctor" => run_doctor(rest, false),
         "preflight" => run_doctor(rest, true),
@@ -3161,6 +3190,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub bundle-diff <old.ubpk> <new.ubpk> [--json] [--fail-on-changes]",
         "  unbound-engine-hub replay-inspect <file.replay> [--mod-baseline <baseline.json|file.replay>] [--mod-policy strict|warn] [--json]",
         "  unbound-engine-hub replay-diff <expected> <actual> [--strategy binary|linear] [--window-overlap] [--mod-baseline <baseline.json|file.replay>] [--mod-policy strict|warn] [--json]",
+        "  unbound-engine-hub replay-profile <file.replay> [--max-tick-gap <ticks>] [--fail-on-anomaly] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub examples [--json]",
         "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub preflight [<project_root>] [--assets <dir>] [--mode dev|ship-cook] [--json]",
@@ -5114,9 +5144,10 @@ mod tests {
         EXIT_NARRATIVE_QUEST_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_NAV_BAKE_FAILED,
         EXIT_NAV_VERIFY_FAILED, EXIT_OK, EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED,
         EXIT_QA_FARM_BISECT_FAILED, EXIT_QA_FARM_CONFIG_INVALID, EXIT_QA_FARM_MATRIX_FAILED,
-        EXIT_RELOAD_PLAN_FAILED, EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED, EXIT_SCAFFOLD_FAILED,
-        EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED, EXIT_STRESS_THRESHOLD_FAILED,
-        EXIT_VALIDATION_FAILED, HubCli, HubError, run_hub_args,
+        EXIT_RELOAD_PLAN_FAILED, EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED,
+        EXIT_REPLAY_PROFILE_ANOMALY, EXIT_REPLAY_PROFILE_IO_ERROR, EXIT_REPLAY_PROFILE_MALFORMED,
+        EXIT_SCAFFOLD_FAILED, EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED,
+        EXIT_STRESS_THRESHOLD_FAILED, EXIT_VALIDATION_FAILED, HubCli, HubError, run_hub_args,
     };
 
     #[test]
@@ -5483,6 +5514,9 @@ mod tests {
             EXIT_MOD_SANDBOX_AUDIT_STORE_VERIFY_FAILED,
             EXIT_MOD_SANDBOX_AUDIT_STORE_AUDIT_VIOLATION,
             EXIT_MOD_SANDBOX_AUDIT_STORE_IO_OR_FORMAT_ERROR,
+            EXIT_REPLAY_PROFILE_MALFORMED,
+            EXIT_REPLAY_PROFILE_IO_ERROR,
+            EXIT_REPLAY_PROFILE_ANOMALY,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
