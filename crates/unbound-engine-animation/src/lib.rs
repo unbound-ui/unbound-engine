@@ -1,3 +1,4 @@
+pub mod additive_blend_mask;
 pub mod blend_tree;
 pub mod clip;
 pub mod curve;
@@ -23,6 +24,13 @@ pub mod state_machine;
 pub mod sync_group;
 pub mod tween;
 
+pub use additive_blend_mask::{
+    AdditiveBlendMaskError, BoneHierarchyTable, BoneMaskBuilder, HierarchicalBoneMask,
+    LAYERED_BLEND_SNAPSHOT_VERSION, LayeredBlendOrderKey, LayeredPoseBlendOutput,
+    LayeredPoseBlendSnapshot, LayeredPoseBlendSolver, MAX_WEIGHT_BPS, PoseBlendLayer,
+    align_quat_hemisphere, blake3_layered_pose_hash, canonicalize_hemisphere_quat,
+    sanitize_weight_f32, stable_bone_id_from_name, weight_bps_to_f32, weight_f32_to_bps,
+};
 pub use blend_tree::{
     BlendSample1D, BlendSample2D, BlendSampleWeight, BlendSpace1D, BlendTree1D, BlendTree2D,
     blend_clips_weighted, blend_clips_weighted_into,
