@@ -13,6 +13,7 @@ use unbound_engine_nav::{
     compute_crowd_velocities_into, is_due_on_tick, sample_link_arc,
 };
 
+mod avoidance_ext;
 mod e2_nav_bake_integrity;
 mod e4_time_machine_avoidance_carving;
 mod perf_zero_alloc_and_crowd_stress;
