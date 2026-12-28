@@ -1047,3 +1047,9 @@ pub use asset_lod_tier_budget_planner::{
     LodAssetId, LodDemandSample, LodPlanSummary, LodPlannerConfig, LodTierSpec,
     LodTransitionAction,
 };
+
+pub mod asset_refcount_pin_ledger;
+pub use asset_refcount_pin_ledger::{
+    ASSET_REFCOUNT_PIN_LEDGER_STATE_HASH_DOMAIN, AssetRefSummary, AssetRefcountPinLedger,
+    PinLeaseId, PinLeaseRecord, PinScopeId, RefCountKind, RefLedgerError,
+};

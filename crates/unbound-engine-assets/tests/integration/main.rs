@@ -5,6 +5,7 @@ mod asset_gc_planner;
 mod asset_lod_tier_budget_planner;
 mod asset_pack_planner;
 mod asset_preload_manifest_planner;
+mod asset_refcount_pin_ledger;
 mod assets_perf_and_fault_injection;
 mod e2_bundle_diagnostics;
 mod e5_i18n_asset_variant;
