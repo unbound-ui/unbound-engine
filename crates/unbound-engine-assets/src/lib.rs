@@ -1033,3 +1033,10 @@ pub use mod_asset_quota_enforcer::{
     ModAssetQuotaEnforcerSnapshot, ModAssetQuotaError, ModQuotaPolicy, ModQuotaReport,
     ModQuotaUsage, QuotaViolationKind, QuotaViolationRecord, normalize_mod_virtual_path,
 };
+
+pub mod asset_preload_manifest_planner;
+pub use asset_preload_manifest_planner::{
+    ASSET_PRELOAD_MANIFEST_PLANNER_STATE_HASH_DOMAIN, AssetPreloadManifestPlanner,
+    PreloadAssetEntry, PreloadAssetId, PreloadBudget, PreloadPlan, PreloadPlanError,
+    PreloadPriority, PreloadSlice,
+};
