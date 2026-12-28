@@ -2,6 +2,7 @@ pub mod anchor_layout;
 pub mod arbiter;
 pub mod dialogue;
 pub mod floating_text;
+pub mod focus_navigation;
 pub mod hud;
 pub mod i18n;
 pub mod i18n_export;
@@ -71,6 +72,11 @@ pub use floating_text::{
     FloatingTextBackpressurePolicy, FloatingTextFlushReport, FloatingTextInstance,
     FloatingTextKind, FloatingTextQueue, FloatingTextQueueConfig, FloatingTextQueueTelemetry,
     FloatingTextSpawnRequest,
+};
+pub use focus_navigation::{
+    FocusAuditEvent, FocusBoundaryBehavior, FocusBounds, FocusChangeReason, FocusDirection,
+    FocusFallbackPolicy, FocusNavigationGrid, FocusNavigationResult, FocusNeighbors, FocusNode,
+    FocusNodeId, FocusScopeConfig, FocusScopeId, ModalFocusFrame, SpatialRoutingConfig,
 };
 pub use hud::{
     CooldownSlotEntry, FLOATING_HUD_LABEL_CAPACITY, FloatingHudItem, FloatingHudPool,
