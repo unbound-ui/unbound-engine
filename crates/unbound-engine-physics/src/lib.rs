@@ -9,6 +9,7 @@ pub mod layers;
 pub mod materials;
 pub mod plugin;
 pub mod queries;
+pub mod soft_body_chain;
 pub mod spatial_query_solver;
 pub mod swept;
 pub mod time_machine;
@@ -64,6 +65,13 @@ pub use layers::{CollisionLayer, TriggerEvent, TriggerPhase, TriggerVolumeTracke
 pub use materials::{CombineRule, PhysicsMaterial, PhysicsMaterialId, PhysicsMaterialTable};
 pub use plugin::{DEFAULT_PHYSICS_EVENT_CAPACITY, PhysicsPlugin, physics_fixed_step};
 pub use queries::{LineOfSightResult, SpatialQueryHelper};
+pub use soft_body_chain::{
+    AngleLimitConstraint, ChainId, ChainNode, ChainState, DEFAULT_CHAIN_DAMPING,
+    DEFAULT_CHAIN_GRAVITY, DEFAULT_CHAIN_MAX_SPEED, DEFAULT_CHAIN_SOLVER_ITERATIONS,
+    DEFAULT_MAX_STRETCH_RATIO, DistanceConstraint, MAX_CHAIN_SOLVER_ITERATIONS,
+    SOFT_BODY_CHAIN_HASH_DOMAIN, SoftBodyChainConfig, SoftBodyChainError, SoftBodyChainSolver,
+    SoftBodyChainStepReport,
+};
 pub use spatial_query_solver::{
     CollisionFilterMask, CollisionMask, DeterministicQuerySolver, FilterMatchMode, QueryCollider,
     QueryPrimitive, RayQuery, ShapeSweepQuery, SpatialHit, SpatialHitSorter, SpatialQueryFilter,
