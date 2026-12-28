@@ -16,6 +16,7 @@ pub mod region_graph;
 pub mod scheduler;
 pub mod tactical_influence;
 pub mod tiled_navmesh;
+pub mod waypoint_turn_radius_smoother;
 
 pub use area_flags::{
     MAX_NAV_AREA_ID, MAX_NAV_AREAS, NAV_AREA_COST_IMPASSABLE, NAV_AREA_COST_MIN_WALKABLE,
@@ -106,6 +107,10 @@ pub use tactical_influence::{
 pub use tiled_navmesh::{
     DEFAULT_TILE_SIZE_CELLS, DynamicNavObstacle, NavTileCoord, NavWorldBounds, TileRebakeReport,
     TiledNavMesh, TiledNavMeshConfig,
+};
+pub use waypoint_turn_radius_smoother::{
+    CornerSmoothMode, NavPointMm, SmoothedPathResult, TurnSmootherConfig,
+    WaypointTurnRadiusSmoother,
 };
 
 use unbound_engine_core::{EngineApp, Plugin, Stage};
