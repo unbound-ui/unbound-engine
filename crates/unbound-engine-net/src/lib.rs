@@ -1,6 +1,7 @@
 pub mod bandwidth_shaper;
 pub mod delta_codec;
 pub mod desync_forensics;
+pub mod entity_interpolation;
 pub mod interest_management;
 pub mod lag_compensation;
 pub mod prediction_window;
@@ -34,6 +35,18 @@ pub use desync_forensics::{
     DesyncForensicsReport, ForensicsStatus, ForensicsWindowStats, FrameChecksumRecord,
     MAX_FORENSICS_WINDOW_CAPACITY, SubsystemHashDiff, analyze_tick_sequences,
     binary_search_first_divergent_tick,
+};
+pub use entity_interpolation::{
+    DEFAULT_ERROR_DECAY_PPM_PER_TICK, DEFAULT_ERROR_EPSILON_MM, DEFAULT_INTERP_DELAY_TICKS,
+    DEFAULT_MAX_EXTRAPOLATION_TICKS, DEFAULT_MAX_INTERPOLATED_ENTITIES, DEFAULT_SNAP_THRESHOLD_MM,
+    DEFAULT_SNAPSHOT_CAPACITY_PER_ENTITY, ENTITY_INTERPOLATION_HASH_DOMAIN,
+    EntityInterpolationBuffer, EntityInterpolationConfig, EntityInterpolationError,
+    EntityPoseSnapshot, InterpolatedEntityPose, InterpolationMode, InterpolationSampleState,
+    InterpolationTelemetry, MAX_ALLOWED_EXTRAPOLATION_TICKS, MAX_ALLOWED_INTERP_DELAY_TICKS,
+    MAX_ALLOWED_INTERPOLATED_ENTITIES, MAX_INTERPOLATION_COORD_MM,
+    MAX_INTERPOLATION_VELOCITY_MM_PER_TICK, MAX_SNAPSHOT_CAPACITY_PER_ENTITY,
+    MAX_YAW_RATE_MDEG_PER_TICK, MIN_SNAPSHOT_CAPACITY_PER_ENTITY, QuantizedVelocity,
+    SnapshotIngestVerdict, YAW_FULL_CIRCLE_MDEG, YAW_HALF_CIRCLE_MDEG,
 };
 pub use interest_management::{
     ClientInterestObserver, ClientInterestPlan, ClientReplicationBudget,
