@@ -9,6 +9,7 @@ pub mod kcc_locomotion;
 pub mod layers;
 pub mod materials;
 pub mod plugin;
+pub mod projectile_ballistics_stepper;
 pub mod queries;
 pub mod soft_body_chain;
 pub mod spatial_query_solver;
@@ -72,6 +73,12 @@ pub use kcc_locomotion::{
 pub use layers::{CollisionLayer, TriggerEvent, TriggerPhase, TriggerVolumeTracker};
 pub use materials::{CombineRule, PhysicsMaterial, PhysicsMaterialId, PhysicsMaterialTable};
 pub use plugin::{DEFAULT_PHYSICS_EVENT_CAPACITY, PhysicsPlugin, physics_fixed_step};
+pub use projectile_ballistics_stepper::{
+    BALLISTICS_BPS_SCALE, BALLISTICS_MAX_BPS, BallisticsConfig, BallisticsEvent,
+    DEFAULT_GRAVITY_MM_S2, DEFAULT_MAX_PROJECTILES, DEFAULT_MIN_SPEED_SQ, DRAG_TIME_SCALE,
+    MILLI_SCALE, PROJECTILE_BALLISTICS_STEPPER_HASH_DOMAIN, ProjectileBallisticsStepper,
+    ProjectileId, ProjectileSpec, ProjectileState, StopReason, SurfaceImpact, Vec3Milli,
+};
 pub use queries::{LineOfSightResult, SpatialQueryHelper};
 pub use soft_body_chain::{
     AngleLimitConstraint, ChainId, ChainNode, ChainState, DEFAULT_CHAIN_DAMPING,
