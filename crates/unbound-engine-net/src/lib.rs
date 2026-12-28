@@ -1,3 +1,4 @@
+pub mod bandwidth_shaper;
 pub mod delta_codec;
 pub mod desync_forensics;
 pub mod protocol;
@@ -7,6 +8,16 @@ pub mod snapshot_ring;
 pub mod transport;
 pub mod types;
 
+pub use bandwidth_shaper::{
+    BandwidthControlError, BandwidthMetricsSnapshot, CongestionConfig, CongestionController,
+    CongestionDecision, CongestionLevel, CongestionSample, DEFAULT_BURST_CAP_BYTES,
+    DEFAULT_INITIAL_RATE_BYTES_PER_SEC, DEFAULT_MAX_DATAGRAMS_PER_TICK, DEFAULT_MAX_MTU_BYTES,
+    DEFAULT_MAX_QUEUE_PACKETS, DEFAULT_MAX_RATE_BYTES_PER_SEC, DEFAULT_MIN_RATE_BYTES_PER_SEC,
+    DEFAULT_TICK_RATE_HZ, DatagramFrame, MAX_ALLOWED_MTU_BYTES, MAX_ALLOWED_QUEUE_PACKETS,
+    MIN_MTU_BYTES, NetworkBandwidthConfig, NetworkBandwidthController, PacketPriority,
+    PacketRequest, PriorityPacketScheduler, PrioritySchedulerConfig, PriorityWeights,
+    ScheduledBatch, ScheduledPacketSlice, TokenBucketConfig, TokenBucketShaper,
+};
 pub use delta_codec::{
     BitReader, BitWriter, DEFAULT_MAX_DECODED_BYTES, DEFAULT_MAX_SNAPSHOT_LAYERS,
     DELTA_BYTES_MAGIC, DELTA_CODEC_VERSION, DELTA_SNAPSHOT_MAGIC, DeltaCodecConfig,

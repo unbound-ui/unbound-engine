@@ -6,6 +6,7 @@ mod spatial_kcc_stress;
 mod w5_ccd_batch_queries;
 mod w5_triggers_layers_and_sleep;
 mod wf1_joints_extended;
+mod wf1_spatial_query_solver;
 
 use glam::{Quat, Vec3};
 use std::fs;
