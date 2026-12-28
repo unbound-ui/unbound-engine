@@ -2,6 +2,7 @@ pub mod buoyancy_drag;
 pub mod ccd_batch_query;
 pub mod contact_impulse_router;
 pub mod conveyor_belt_surface_solver;
+pub mod destructible_structural_integrity_graph;
 pub mod determinism;
 pub mod explosion_blast_occlusion_solver;
 pub mod fracture_debris_budget;
@@ -54,6 +55,11 @@ pub use conveyor_belt_surface_solver::{
     CONVEYOR_BELT_SURFACE_SOLVER_HASH_DOMAIN, CONVEYOR_BPS_SCALE, ConveyorBeltSurfaceSolver,
     ConveyorSolverConfig, ConveyorSolverError, ConveyorSurfaceId, ConveyorSurfaceSpec, RiderBodyId,
     RiderCouplingResult, SurfaceContactSample, Vec3MmPerSec,
+};
+pub use destructible_structural_integrity_graph::{
+    CollapseReport, DESTRUCTIBLE_STRUCTURAL_INTEGRITY_GRAPH_HASH_DOMAIN,
+    DestructibleStructuralIntegrityGraph, StructuralGraphError, StructuralNodeId,
+    StructuralNodeSpec,
 };
 pub use determinism::{
     DeterminismGuardError, det_acos, det_atan2, det_cos, det_extract_twist_angle,
