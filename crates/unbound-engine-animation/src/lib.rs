@@ -75,7 +75,12 @@ pub use graph_validator::{
     E_AG_ZERO_TIME_TRANSITION_CYCLE, GraphDiagnostic, GraphValidationReport,
     W_AG_AMBIGUOUS_PRIORITY, W_AG_UNREACHABLE_STATE, validate_anim_graph,
 };
-pub use ik::{TwoBoneIkInput, TwoBoneIkSolution, solve_two_bone_ik};
+pub use ik::{
+    DEFAULT_FABRIK_MAX_ITERATIONS, DEFAULT_FABRIK_TOLERANCE, FabrikConfig, FabrikSolution,
+    FabrikSolver, JointAngleLimit, LookAtInput, LookAtSolution, MAX_FABRIK_ITERATIONS_CAP,
+    MIN_FABRIK_TOLERANCE, TwoBoneIkInput, TwoBoneIkSolution, solve_fabrik, solve_look_at,
+    solve_two_bone_ik,
+};
 pub use inertialize::{
     InertializeCurve, Inertializer, JointVelocity, apply_axis_angle_offset, blake3_pose_hash,
     shortest_arc_axis_angle,

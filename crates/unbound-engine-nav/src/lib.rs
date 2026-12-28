@@ -1,3 +1,4 @@
+pub mod area_flags;
 pub mod avoidance;
 pub mod flow_field;
 pub mod formation;
@@ -6,6 +7,10 @@ pub mod region_graph;
 pub mod scheduler;
 pub mod tiled_navmesh;
 
+pub use area_flags::{
+    MAX_NAV_AREA_ID, MAX_NAV_AREAS, NAV_AREA_COST_IMPASSABLE, NAV_AREA_COST_MIN_WALKABLE,
+    NAV_AREA_COST_UNIT, NavAreaCostTable, NavAreaError, NavAreaGrid, NavAreaId, NavAreaMask,
+};
 pub use avoidance::{
     AvoidanceAgent, AvoidanceScratch, DeterministicLocalAvoidanceSolver, LocalAvoidanceConfig,
 };
