@@ -1082,3 +1082,14 @@ pub use asset_streaming_bandwidth_cap_governor::{
     PRIORITY_BACKGROUND, PRIORITY_EMERGENCY, PRIORITY_HIGH, PRIORITY_NORMAL,
     PendingStreamingRequest,
 };
+
+pub mod asset_hot_reload_dependency_graph_invalidator;
+pub use asset_hot_reload_dependency_graph_invalidator::{
+    ASSET_HOT_RELOAD_DEPENDENCY_GRAPH_INVALIDATOR_STATE_HASH_DOMAIN,
+    ASSET_HOT_RELOAD_DEPENDENCY_GRAPH_PLAN_HASH_DOMAIN, AssetDependencyDegreeStats,
+    AssetHotReloadDependencyGraphInvalidator, DEFAULT_INVALIDATOR_MAX_EDGES,
+    DEFAULT_INVALIDATOR_MAX_HISTORY_ENTRIES, DEFAULT_INVALIDATOR_MAX_NODES, HotReloadAssetRecord,
+    HotReloadGraphStats, HotReloadInvalidationEntry, HotReloadInvalidationHistoryEntry,
+    HotReloadInvalidationPlan, HotReloadInvalidatorConfig, HotReloadInvalidatorError,
+    HotReloadTopologyLayer,
+};

@@ -3,6 +3,7 @@ mod adversarial_assets;
 mod asset_bundle_delta_diff_planner_tests;
 mod asset_cook_cache;
 mod asset_gc_planner;
+mod asset_hot_reload_dependency_graph_invalidator;
 mod asset_lod_tier_budget_planner;
 mod asset_mount_override_resolver;
 mod asset_pack_planner;
