@@ -15,6 +15,7 @@ pub mod i18n_qa_panel;
 pub mod i18n_subtitle_timing_delta_patch_panel;
 pub mod i18n_variant_history_panel;
 pub mod live_ctl;
+pub mod memory_budget_audit_panel;
 pub mod mod_capability_policy_panel;
 pub mod mod_conflict_panel;
 pub mod mod_delta_bundle_panel;
@@ -318,6 +319,14 @@ pub use live_ctl::{
     TimeMachineSnapshotParams, TimeMachineSnapshotReply, TimeMachineStatusReply,
     TimeMachineStepParams, TimeMachineStepReply, TraceExportFormat, TraceExportMode,
     WorldSummaryParams, default_live_ctl_timeline_config, serve_ndjson_stream,
+};
+pub use memory_budget_audit_panel::{
+    AlertSeverity, AuditPanelConfig, AuditPanelError, DEFAULT_LEAK_MIN_SLOPE_BYTES_PER_TICK,
+    DEFAULT_LEAK_MONOTONIC_TICKS, DEFAULT_MEMORY_AUDIT_WINDOW_CAPACITY,
+    MEMORY_BUDGET_AUDIT_BPS_SCALE, MEMORY_BUDGET_AUDIT_PANEL_SCHEMA_VERSION,
+    MEMORY_BUDGET_AUDIT_SNAPSHOT_DIGEST_DOMAIN, MEMORY_BUDGET_AUDIT_STATE_HASH_DOMAIN,
+    MemoryAuditSnapshot, MemoryBudgetAuditPanel, MemorySample, SampleDisposition,
+    SubsystemAuditRow, SubsystemQuota, compute_utilization_bps,
 };
 pub use mod_capability_policy_panel::{
     MOD_CAPABILITY_POLICY_DIFF_DIGEST_DOMAIN, MOD_CAPABILITY_POLICY_PANEL_BPS_SCALE,

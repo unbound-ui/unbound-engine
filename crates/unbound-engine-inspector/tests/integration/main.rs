@@ -13,6 +13,7 @@ mod i18n_qa_panel;
 mod i18n_subtitle_timing_delta_patch_panel;
 mod i18n_variant_history_panel;
 mod live_ctl;
+mod memory_budget_audit_panel;
 mod mod_capability_policy_panel;
 mod mod_conflict_panel;
 mod mod_delta_bundle_panel;
