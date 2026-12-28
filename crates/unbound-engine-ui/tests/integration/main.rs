@@ -33,6 +33,7 @@ mod focus_navigation;
 mod hud_offscreen_waypoint_projector_tests;
 mod i18n_font_fallback_delta_patch_view;
 mod i18n_plural_rule_delta_patch_view;
+mod inventory_grid_tetris_packer_tests;
 mod minimap_ping_router;
 mod mod_hot_reload_plan_delta_patch_view;
 mod mod_i18n_overlay_delta_patch_view;

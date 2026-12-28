@@ -22,6 +22,7 @@ pub mod i18n_qa;
 pub mod i18n_reflow_audit;
 pub mod i18n_variant_history_view;
 pub mod input;
+pub mod inventory_grid_tetris_packer;
 pub mod localization;
 pub mod minimap;
 pub mod minimap_ping_router;
@@ -366,6 +367,11 @@ pub use i18n_variant_history_view::{
     parse_i18n_variant_history_view_ron_strict,
 };
 pub use input::InputMapper;
+pub use inventory_grid_tetris_packer::{
+    GridItemId, GridItemSpec, GridPlacement, INVENTORY_GRID_TETRIS_PACKER_PIE_PARTICIPANT_NAME,
+    INVENTORY_GRID_TETRIS_PACKER_STATE_HASH_DOMAIN, InventoryGridError, InventoryGridTetrisPacker,
+    MAX_INVENTORY_GRID_CELLS,
+};
 pub use localization::{
     FormatIntoOutcome, LOCALE_BUNDLE_SCHEMA_VERSION, LocArg, LocEntry, LocaleBundleDef,
     LocalizationAuditReport, LocalizationAuditSeverity, LocalizationDiagnostic,
