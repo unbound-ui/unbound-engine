@@ -1,4 +1,5 @@
 mod anim_cli;
+mod asset_audit_cli;
 mod asset_graph_audit_cli;
 mod bundle;
 mod cas_cli;
@@ -83,6 +84,14 @@ pub use crate::anim_cli::{
     E_BP_INVALID_ACTION_TARGET, E_BP_NON_FINITE_FLOAT, E_BP_SCHEMA_VERSION,
     E_BP_STATIC_FEEDBACK_LOOP, W_AG_AMBIGUOUS_PRIORITY, W_AG_UNREACHABLE_STATE,
     anim_check_usage_text, check_anim_assets_path,
+};
+pub use crate::asset_audit_cli::{
+    ASSET_AUDIT_INVENTORY_DIGEST_DOMAIN, ASSET_AUDIT_JSON_SCHEMA_VERSION,
+    ASSET_AUDIT_REPORT_DIGEST_DOMAIN, AssetAuditCaseCollisionPath, AssetAuditDanglingReference,
+    AssetAuditDuplicateContentHash, AssetAuditFinding, AssetAuditIssueKind, AssetAuditOptions,
+    AssetAuditOrphanAsset, AssetAuditOutputFormat, AssetAuditReport, AssetAuditSeverity,
+    MAX_ASSET_AUDIT_FILE_BYTES, MAX_ASSET_AUDIT_FILES, MAX_ASSET_AUDIT_PARSE_DEPTH,
+    MAX_ASSET_AUDIT_WALK_DEPTH, asset_audit_usage_text, audit_project_assets_path,
 };
 pub use crate::asset_graph_audit_cli::{
     ASSET_GRAPH_AUDIT_GRAPH_DIGEST_DOMAIN, ASSET_GRAPH_AUDIT_JSON_SCHEMA_VERSION,
@@ -1807,6 +1816,9 @@ pub const EXIT_REPLAY_VERIFY_MALFORMED: u8 = 173;
 pub const EXIT_ASSET_GRAPH_AUDIT_VIOLATION: u8 = 174;
 pub const EXIT_ASSET_GRAPH_AUDIT_IO_ERROR: u8 = 175;
 pub const EXIT_ASSET_GRAPH_AUDIT_MALFORMED: u8 = 176;
+pub const EXIT_ASSET_AUDIT_VIOLATION: u8 = 177;
+pub const EXIT_ASSET_AUDIT_IO_ERROR: u8 = 178;
+pub const EXIT_ASSET_AUDIT_MALFORMED: u8 = 179;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2547,6 +2559,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    AssetAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    AssetAuditIoError {
+        code: &'static str,
+        report: String,
+    },
+    AssetAuditMalformed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2868,6 +2892,9 @@ impl HubError {
             Self::AssetGraphAuditViolation { .. } => EXIT_ASSET_GRAPH_AUDIT_VIOLATION,
             Self::AssetGraphAuditIoError { .. } => EXIT_ASSET_GRAPH_AUDIT_IO_ERROR,
             Self::AssetGraphAuditMalformed { .. } => EXIT_ASSET_GRAPH_AUDIT_MALFORMED,
+            Self::AssetAuditViolation { .. } => EXIT_ASSET_AUDIT_VIOLATION,
+            Self::AssetAuditIoError { .. } => EXIT_ASSET_AUDIT_IO_ERROR,
+            Self::AssetAuditMalformed { .. } => EXIT_ASSET_AUDIT_MALFORMED,
         }
     }
 }
@@ -3049,7 +3076,10 @@ impl fmt::Display for HubError {
             | Self::ReplayVerifyMalformed { report, .. }
             | Self::AssetGraphAuditViolation { report, .. }
             | Self::AssetGraphAuditIoError { report, .. }
-            | Self::AssetGraphAuditMalformed { report, .. } => {
+            | Self::AssetGraphAuditMalformed { report, .. }
+            | Self::AssetAuditViolation { report, .. }
+            | Self::AssetAuditIoError { report, .. }
+            | Self::AssetAuditMalformed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -3119,6 +3149,7 @@ where
         "replay-diff" => run_replay_diff(rest),
         "replay-profile" => crate::replay_profile_cli::run_replay_profile(rest),
         "replay-verify" => crate::replay_verify_cli::run_replay_verify(rest),
+        "asset-audit" => crate::asset_audit_cli::run_asset_audit(rest),
         "asset-graph-audit" => crate::asset_graph_audit_cli::run_asset_graph_audit(rest),
         "snapshot-diff" => crate::snapshot_diff_cli::run_snapshot_diff(rest),
         "examples" => run_examples(rest),
@@ -3292,6 +3323,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub replay-diff <expected> <actual> [--strategy binary|linear] [--window-overlap] [--mod-baseline <baseline.json|file.replay>] [--mod-policy strict|warn] [--json]",
         "  unbound-engine-hub replay-profile <file.replay> [--max-tick-gap <ticks>] [--fail-on-anomaly] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub replay-verify <target_path> [--expected-digest <hex>] [--max-tick-gap <ticks>] [--strict-schema <version>] [--fail-on-warning] [--format text|markdown|json] [--markdown] [--json]",
+        "  unbound-engine-hub asset-audit <project_dir> [--strict-orphans] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub asset-graph-audit <manifest_path> [--max-budget-bytes <bytes>] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub snapshot-diff <base_snapshot> <target_snapshot> [--format text|markdown|json] [--markdown] [--json] [--fail-on-diff]",
         "  unbound-engine-hub examples [--json]",
@@ -5169,9 +5201,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{
-        EXIT_ANIM_CHECK_FAILED, EXIT_ASSET_GRAPH_AUDIT_IO_ERROR, EXIT_ASSET_GRAPH_AUDIT_MALFORMED,
-        EXIT_ASSET_GRAPH_AUDIT_VIOLATION, EXIT_BUNDLE_CHANGED, EXIT_BUNDLE_FAILED,
-        EXIT_CAS_CORRUPTED, EXIT_CAS_GC_FAILED, EXIT_CRASH_INSPECT_FAILED,
+        EXIT_ANIM_CHECK_FAILED, EXIT_ASSET_AUDIT_IO_ERROR, EXIT_ASSET_AUDIT_MALFORMED,
+        EXIT_ASSET_AUDIT_VIOLATION, EXIT_ASSET_GRAPH_AUDIT_IO_ERROR,
+        EXIT_ASSET_GRAPH_AUDIT_MALFORMED, EXIT_ASSET_GRAPH_AUDIT_VIOLATION, EXIT_BUNDLE_CHANGED,
+        EXIT_BUNDLE_FAILED, EXIT_CAS_CORRUPTED, EXIT_CAS_GC_FAILED, EXIT_CRASH_INSPECT_FAILED,
         EXIT_CRASH_INSPECT_MISMATCH, EXIT_CTL_FAILED, EXIT_CTL_RPC_ERROR, EXIT_DOCTOR_FAILED,
         EXIT_I18N_AUDIT_FAILED, EXIT_I18N_DELTA_BASE_DRIFT, EXIT_I18N_DELTA_CONFLICT,
         EXIT_I18N_DELTA_FAILED, EXIT_I18N_DELTA_RECOVERY_FAILED, EXIT_I18N_DELTA_ROLLED_BACK,
@@ -5632,6 +5665,9 @@ mod tests {
             EXIT_ASSET_GRAPH_AUDIT_VIOLATION,
             EXIT_ASSET_GRAPH_AUDIT_IO_ERROR,
             EXIT_ASSET_GRAPH_AUDIT_MALFORMED,
+            EXIT_ASSET_AUDIT_VIOLATION,
+            EXIT_ASSET_AUDIT_IO_ERROR,
+            EXIT_ASSET_AUDIT_MALFORMED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {

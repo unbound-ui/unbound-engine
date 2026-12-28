@@ -217,6 +217,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::AssetGraphAuditViolation { report, .. }
         | HubError::AssetGraphAuditIoError { report, .. }
         | HubError::AssetGraphAuditMalformed { report, .. }
+        | HubError::AssetAuditViolation { report, .. }
+        | HubError::AssetAuditIoError { report, .. }
+        | HubError::AssetAuditMalformed { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
