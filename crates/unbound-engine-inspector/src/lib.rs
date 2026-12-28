@@ -35,6 +35,7 @@ pub mod narrative_dialogue_state_panel;
 pub mod narrative_media_bundle_panel;
 pub mod narrative_media_delta_patch_panel;
 pub mod narrative_quest_delta_patch_panel;
+pub mod perf_budget_panel;
 pub mod pie;
 pub mod protocol;
 pub mod registry;
@@ -676,6 +677,15 @@ pub use narrative_quest_delta_patch_panel::{
     classify_narrative_quest_audit_severity, classify_narrative_quest_delta_alert_severity,
     classify_narrative_quest_policy_violation_level, classify_narrative_quest_recovery_severity,
     diff_narrative_quest_delta_patch_snapshots, simulate_apply_and_rollback,
+};
+pub use perf_budget_panel::{
+    DEFAULT_FRAME_BUDGET_US, DEFAULT_PERF_WINDOW_CAPACITY, PERF_BUDGET_BPS_SCALE,
+    PERF_BUDGET_DIFF_DIGEST_DOMAIN, PERF_BUDGET_PANEL_SCHEMA_VERSION,
+    PERF_BUDGET_REPORT_DIGEST_DOMAIN, PerfAlertSeverity, PerfBudgetAlert, PerfBudgetAlertKind,
+    PerfBudgetConfig, PerfBudgetPanel, PerfBudgetReport, PerfBudgetThreshold, PerfDiffMetric,
+    PerfFrameSample, PerfPercentilesUs, PerfRegressionPolicy, PerfRegressionReport,
+    PerfRegressionStatus, PerfSubsystem, PerfSubsystemDiff, PerfSubsystemReport,
+    PerfTotalFrameDiff, bps_to_whole_percent, compute_budget_share_bps, diff_perf_baselines,
 };
 pub use pie::{PieExitReport, PieParticipant, PieSession, PieState, PieStepOutcome};
 pub use protocol::{
