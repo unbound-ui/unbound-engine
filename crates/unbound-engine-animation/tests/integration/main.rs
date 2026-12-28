@@ -1,6 +1,7 @@
 mod additive_blend_mask_tests;
 mod anim_graph_t1;
 mod anim_graph_t2;
+mod anim_root_motion_step_accumulator;
 mod events_and_curves;
 mod facial_blendshape_channel_mixer;
 mod foot_locking_solver_tests;

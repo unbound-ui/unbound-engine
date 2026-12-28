@@ -1,4 +1,5 @@
 pub mod additive_blend_mask;
+pub mod anim_root_motion_step_accumulator;
 pub mod blend_tree;
 pub mod clip;
 pub mod curve;
@@ -42,6 +43,14 @@ pub use additive_blend_mask::{
     LayeredPoseBlendSnapshot, LayeredPoseBlendSolver, MAX_WEIGHT_BPS, PoseBlendLayer,
     align_quat_hemisphere, blake3_layered_pose_hash, canonicalize_hemisphere_quat,
     sanitize_weight_f32, stable_bone_id_from_name, weight_bps_to_f32, weight_f32_to_bps,
+};
+pub use anim_root_motion_step_accumulator::{
+    ANIM_ROOT_MOTION_STEP_ACCUMULATOR_HASH_DOMAIN, AnimRootMotionStepAccumulator,
+    ROOT_MOTION_DEFAULT_MAX_SCALE_BPS, ROOT_MOTION_MICRONS_PER_METER, ROOT_MOTION_SCALE_BPS_ONE,
+    ROOT_MOTION_YAW_FULL_TURN_MDEG, ROOT_MOTION_YAW_HALF_TURN_MDEG, RootMotionChannelControl,
+    RootMotionChannelState, RootMotionEntityId, RootMotionLoopBoundarySample, RootMotionStepConfig,
+    RootMotionStepDelta, RootMotionStepError, RootMotionVec3Um, normalize_root_yaw_mdeg,
+    shortest_root_yaw_delta_mdeg,
 };
 pub use blend_tree::{
     BlendSample1D, BlendSample2D, BlendSampleWeight, BlendSpace1D, BlendTree1D, BlendTree2D,
