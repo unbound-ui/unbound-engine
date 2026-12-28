@@ -1,6 +1,7 @@
 pub mod determinism;
 pub mod joints;
 pub mod kcc;
+pub mod kcc_locomotion;
 pub mod layers;
 pub mod materials;
 pub mod plugin;
@@ -23,6 +24,10 @@ pub use kcc::{
     AutostepConfig, CharacterLength, CharacterMotorConfig, CharacterMotorInput,
     CharacterMotorState, KccCollision, KccConfig, KccInput, KccMoveResult, KccState,
     KccSurfaceTelemetry,
+};
+pub use kcc_locomotion::{
+    KccLocomotionConfig, KccLocomotionInput, KccLocomotionSolver, KccLocomotionStepResult,
+    MovingPlatformCarry, MovingPlatformCarryOutcome, SlopeClassification, StepProbe,
 };
 pub use layers::{CollisionLayer, TriggerEvent, TriggerPhase, TriggerVolumeTracker};
 pub use materials::{CombineRule, PhysicsMaterial, PhysicsMaterialId, PhysicsMaterialTable};
