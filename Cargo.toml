@@ -32,23 +32,20 @@ unbound-engine-persist = { path = "crates/unbound-engine-persist" }
 # 工作区内部成员（L2 调试与编辑层，按 Feature 零残留裁剪）
 unbound-engine-inspector = { path = "crates/unbound-engine-inspector" }
 
-# 上游 unbound-3d（锁定 origin/main = 32b48ddc7257a52082933fd18ad76943cfc07e89）
-unbound-3d-core = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "32b48ddc7257a52082933fd18ad76943cfc07e89" }
-unbound-3d-render = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "32b48ddc7257a52082933fd18ad76943cfc07e89" }
-unbound-3d-pipelines = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "32b48ddc7257a52082933fd18ad76943cfc07e89" }
-unbound-3d-host = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "32b48ddc7257a52082933fd18ad76943cfc07e89" }
-unbound-3d-ui = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "32b48ddc7257a52082933fd18ad76943cfc07e89", features = ["host-bridge"] }
+# 上游 unbound-3d（锁定 origin/main = baaa42d1ed3a1e22ce85fe57eaf34d1b739610b4）
+unbound-3d-core = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "baaa42d1ed3a1e22ce85fe57eaf34d1b739610b4" }
+unbound-3d-render = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "baaa42d1ed3a1e22ce85fe57eaf34d1b739610b4" }
+unbound-3d-pipelines = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "baaa42d1ed3a1e22ce85fe57eaf34d1b739610b4" }
+unbound-3d-host = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "baaa42d1ed3a1e22ce85fe57eaf34d1b739610b4" }
+unbound-3d-ui = { git = "https://github.com/unbound-ui/unbound-3d.git", rev = "baaa42d1ed3a1e22ce85fe57eaf34d1b739610b4", features = ["host-bridge"] }
 
 # 上游 unbound-ui（与 unbound-3d 严格锁在同一 rev 避免 Cargo 依赖分裂）
-unbound-app = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6b304c4165bca4c04e77fb2356f9612d319e4a67" }
-unbound-gpu = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6b304c4165bca4c04e77fb2356f9612d319e4a67" }
-unbound-ui = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6b304c4165bca4c04e77fb2356f9612d319e4a67" }
-unbound-widgets = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6b304c4165bca4c04e77fb2356f9612d319e4a67", default-features = false }
-unbound-text = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6b304c4165bca4c04e77fb2356f9612d319e4a67" }
-unbound-i18n = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6b304c4165bca4c04e77fb2356f9612d319e4a67" }
-
-# 上游 unbound-ui 统一业务能力与控制面基线（ADR-0174 M1，独立于 unbound-3d 渲染桥 rev）
-unbound-app-control-plane = { package = "unbound-app", git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8c7fdb21d6af683cad1279c65c8953febc4253f7" }
+unbound-app = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8c7fdb21d6af683cad1279c65c8953febc4253f7" }
+unbound-gpu = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8c7fdb21d6af683cad1279c65c8953febc4253f7" }
+unbound-ui = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8c7fdb21d6af683cad1279c65c8953febc4253f7" }
+unbound-widgets = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8c7fdb21d6af683cad1279c65c8953febc4253f7", default-features = false }
+unbound-text = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8c7fdb21d6af683cad1279c65c8953febc4253f7" }
+unbound-i18n = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8c7fdb21d6af683cad1279c65c8953febc4253f7" }
 unbound-mcp = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "8c7fdb21d6af683cad1279c65c8953febc4253f7" }
 
 # 轻量基础依赖（与 unbound-3d 保持一致）

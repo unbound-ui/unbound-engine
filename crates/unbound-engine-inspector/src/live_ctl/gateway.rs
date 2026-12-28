@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
-use unbound_app_control_plane::capability::{
+use unbound_app::capability::{
     CapabilityError, CapabilityHandler, CapabilityProvider, CapabilityRegistry, CapabilityResult,
     InvocationContext,
 };
-use unbound_app_control_plane::control_plane::{
+use unbound_app::control_plane::{
     ControlPlaneConfig, ControlPlaneGateway, ControlPlanePolicy, ControlPlaneTransport, connect_ipc,
 };
 use unbound_engine_core::EngineApp;

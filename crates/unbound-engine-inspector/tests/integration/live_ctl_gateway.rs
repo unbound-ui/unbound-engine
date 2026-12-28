@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use unbound_app_control_plane::control_plane::ControlPlaneTransport;
+use unbound_app::control_plane::ControlPlaneTransport;
 use unbound_engine_core::EngineApp;
 use unbound_engine_inspector::HeadlessInspector;
 use unbound_engine_inspector::live_ctl::{

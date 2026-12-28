@@ -111,7 +111,7 @@ mod tests {
     fn capability_provider_registers_all_live_ctl_specs_with_schemas_and_risk_tiers() {
         use std::collections::BTreeSet;
 
-        use unbound_app_control_plane::capability::{
+        use unbound_app::capability::{
             CapabilityProvider, CapabilityRegistry, CapabilityRisk, validate_capability_name,
         };
 
@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn ctl_error_maps_to_expected_capability_error_variants() {
-        use unbound_app_control_plane::capability::{CapabilityError, CapabilityRisk};
+        use unbound_app::capability::{CapabilityError, CapabilityRisk};
 
         use super::{CtlError, CtlErrorCode, ctl_error_to_capability_error};
 

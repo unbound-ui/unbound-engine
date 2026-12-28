@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use unbound_app_control_plane::capability::{
+use unbound_app::capability::{
     CapabilityError, CapabilityExposure, CapabilityProvider, CapabilityRisk, CapabilitySpec,
     ExecutionMode,
 };

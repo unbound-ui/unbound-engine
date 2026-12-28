@@ -15,7 +15,7 @@ unbound-engine-persist = { workspace = true, optional = true }
 unbound-3d-render = { workspace = true }
 unbound-3d-host = { workspace = true, optional = true }
 unbound-3d-ui = { workspace = true, optional = true }
-unbound-app-control-plane = { workspace = true }
+unbound-app = { workspace = true }
 unbound-mcp = { workspace = true }
 unbound-ui = { workspace = true }
 serde = { workspace = true }
