@@ -4,6 +4,7 @@ mod events_and_curves;
 mod perf_zero_alloc;
 mod state_machine_blend_tree;
 mod state_machine_runtime;
+mod sync_group_tests;
 mod time_machine_snapshot;
 mod w5_state_machine_and_blend_tree;
 
