@@ -32,6 +32,7 @@ pub mod narrative_runtime_bridge;
 pub mod net_bridge;
 pub mod pie;
 pub mod scene_manager;
+pub mod script_event_runtime;
 pub mod script_sandbox;
 
 pub use unbound_3d_host as host_3d;
@@ -538,6 +539,16 @@ pub use scene_manager::{
     SceneStepBudget, SceneStepReport, StagedEntityNode, StagedEntityPlan,
     commit_ready_scenes_in_app, step_scene_staging_in_app,
 };
+pub use script_event_runtime::{
+    DEFAULT_MAX_SCRIPT_EVENT_BINDINGS_PER_TOPIC, DEFAULT_MAX_SCRIPT_EVENT_HISTORY_LEN,
+    DEFAULT_MAX_SCRIPT_EVENT_ROLLBACK_STACK_LEN, SCRIPT_EVENT_RUNTIME_DISPATCH_DIGEST_DOMAIN,
+    SCRIPT_EVENT_RUNTIME_HOT_SWAP_DIGEST_DOMAIN, SCRIPT_EVENT_RUNTIME_PARTICIPANT_NAME,
+    SCRIPT_EVENT_RUNTIME_SCHEMA_VERSION, SCRIPT_EVENT_RUNTIME_STATE_DIGEST_DOMAIN,
+    ScriptEventBinding, ScriptEventBindingKey, ScriptEventBindingOutcome,
+    ScriptEventDispatchReport, ScriptEventExecutionStatus, ScriptEventRuntime,
+    ScriptEventRuntimeConfig, ScriptEventRuntimeError, ScriptEventSafepointPhase,
+    ScriptEventTrigger, ScriptHotSwapCandidate, ScriptHotSwapOutcome, ScriptVersionRecord,
+};
 pub use script_sandbox::{
     DEFAULT_SCRIPT_MAX_AUDIT_ENTRIES, DEFAULT_SCRIPT_MAX_CALL_DEPTH,
     DEFAULT_SCRIPT_MAX_EVENTS_PER_TICK, DEFAULT_SCRIPT_MAX_INSTRUCTIONS,
@@ -1011,6 +1022,16 @@ pub mod prelude {
         PhysicsSceneCleanupHook, SceneCommitReport, SceneEntityCleanupHook, SceneLoadSource,
         SceneManager, SceneManagerError, SceneStagingPhase, SceneStepBudget, SceneStepReport,
         commit_ready_scenes_in_app, step_scene_staging_in_app,
+    };
+    pub use crate::script_event_runtime::{
+        DEFAULT_MAX_SCRIPT_EVENT_BINDINGS_PER_TOPIC, DEFAULT_MAX_SCRIPT_EVENT_HISTORY_LEN,
+        DEFAULT_MAX_SCRIPT_EVENT_ROLLBACK_STACK_LEN, SCRIPT_EVENT_RUNTIME_DISPATCH_DIGEST_DOMAIN,
+        SCRIPT_EVENT_RUNTIME_HOT_SWAP_DIGEST_DOMAIN, SCRIPT_EVENT_RUNTIME_PARTICIPANT_NAME,
+        SCRIPT_EVENT_RUNTIME_SCHEMA_VERSION, SCRIPT_EVENT_RUNTIME_STATE_DIGEST_DOMAIN,
+        ScriptEventBinding, ScriptEventBindingKey, ScriptEventBindingOutcome,
+        ScriptEventDispatchReport, ScriptEventExecutionStatus, ScriptEventRuntime,
+        ScriptEventRuntimeConfig, ScriptEventRuntimeError, ScriptEventSafepointPhase,
+        ScriptEventTrigger, ScriptHotSwapCandidate, ScriptHotSwapOutcome, ScriptVersionRecord,
     };
     pub use crate::script_sandbox::{
         DEFAULT_SCRIPT_MAX_AUDIT_ENTRIES, DEFAULT_SCRIPT_MAX_CALL_DEPTH,
