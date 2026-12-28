@@ -4,6 +4,7 @@ mod perf_zero_alloc;
 mod spatial_kcc_stress;
 mod w5_ccd_batch_queries;
 mod w5_triggers_layers_and_sleep;
+mod wf1_joints_extended;
 
 use glam::{Quat, Vec3};
 use std::fs;
