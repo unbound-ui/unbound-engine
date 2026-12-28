@@ -27,6 +27,7 @@ mod nav_flank_slot_allocator_integration;
 mod nav_formation_slot_rebalancer_tests;
 mod nav_jump_link_reservation_tests;
 mod nav_ladder_climb_slot_arbiter;
+mod nav_patrol_waypoint_dwell_scheduler;
 mod off_mesh_link;
 mod path_corridor;
 mod patrol_route_scheduler;

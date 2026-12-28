@@ -14,6 +14,7 @@ pub mod nav_flank_slot_allocator;
 pub mod nav_formation_slot_rebalancer;
 pub mod nav_jump_link_reservation;
 pub mod nav_ladder_climb_slot_arbiter;
+pub mod nav_patrol_waypoint_dwell_scheduler;
 pub mod navmesh;
 pub mod off_mesh_link;
 pub mod path_corridor;
@@ -98,6 +99,13 @@ pub use nav_ladder_climb_slot_arbiter::{
     LadderChannelId, LadderChannelSnapshot, LadderChannelStats, LadderClimbDirection,
     LadderClimbError, LadderClimberSnapshot, LadderProgressOutcome, LadderQueuedAgentSnapshot,
     LadderSlotDecision, LadderSlotRequest, LadderYieldReason, NavLadderClimbSlotArbiter,
+};
+pub use nav_patrol_waypoint_dwell_scheduler::{
+    DEFAULT_PATROL_DWELL_EVENT_LOG_CAPACITY, NavPatrolWaypointDwellScheduler,
+    PatrolDwellAgentState, PatrolDwellDirection, PatrolDwellError, PatrolDwellEvent,
+    PatrolDwellEventKind, PatrolDwellMode, PatrolDwellPhase, PatrolDwellRoute, PatrolDwellRouteId,
+    PatrolDwellTickReport, PatrolDwellWaypoint, PatrolInterruptReason, PatrolPointMm,
+    PatrolResumePolicy, PatrolSuspensionState,
 };
 pub use navmesh::{
     AnimationLinkArcSample, AnimationLinkPhase, DEADLOCK_STALL_TICKS, NAVMESH_CHECKSUM_LEN,
