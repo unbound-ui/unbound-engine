@@ -32,6 +32,7 @@ pub mod narrative_runtime_bridge;
 pub mod net_bridge;
 pub mod pie;
 pub mod readiness_gate;
+pub mod scenario_determinism_harness;
 pub mod scene_manager;
 pub mod script_event_runtime;
 pub mod script_sandbox;
@@ -541,6 +542,12 @@ pub use readiness_gate::{
     ReadinessScenario, ReadinessStage, ReadinessStageRecord, ReadinessStageStatus,
     ReadinessVerdict, ReadinessViolation, ReadinessViolationCode, ReadinessViolationSeverity,
 };
+pub use scenario_determinism_harness::{
+    DeterminismProbe, DivergenceReport, HarnessError, HarnessVerdict,
+    SCENARIO_DETERMINISM_HARNESS_DOMAIN, SCENARIO_DETERMINISM_HARNESS_PARTICIPANT_NAME,
+    SCENARIO_DETERMINISM_HARNESS_SCHEMA_VERSION, ScenarioConfig, ScenarioDeterminismHarness,
+    TickDigest,
+};
 pub use scene_manager::{
     CleanupHookInvocation, DeterministicSceneStepper, NAV_SCENE_CLEANUP_HOOK_ID,
     NavEntityAgentRegistry, NavSceneCleanupHook, PHYSICS_SCENE_CLEANUP_HOOK_ID,
@@ -1036,6 +1043,12 @@ pub mod prelude {
         ReadinessReport, ReadinessRunSnapshot, ReadinessScenario, ReadinessStage,
         ReadinessStageRecord, ReadinessStageStatus, ReadinessVerdict, ReadinessViolation,
         ReadinessViolationCode, ReadinessViolationSeverity,
+    };
+    pub use crate::scenario_determinism_harness::{
+        DeterminismProbe, DivergenceReport, HarnessError, HarnessVerdict,
+        SCENARIO_DETERMINISM_HARNESS_DOMAIN, SCENARIO_DETERMINISM_HARNESS_PARTICIPANT_NAME,
+        SCENARIO_DETERMINISM_HARNESS_SCHEMA_VERSION, ScenarioConfig, ScenarioDeterminismHarness,
+        TickDigest,
     };
     pub use crate::scene_manager::{
         DeterministicSceneStepper, NavEntityAgentRegistry, NavSceneCleanupHook,
