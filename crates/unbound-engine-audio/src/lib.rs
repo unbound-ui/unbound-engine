@@ -3,6 +3,7 @@ pub mod bus;
 pub mod command;
 pub mod dsp;
 pub mod ducking;
+pub mod mixer_snapshot;
 pub mod music;
 pub mod occlusion;
 pub mod output;
@@ -43,6 +44,13 @@ pub use dsp::{
 pub use ducking::{
     BusDuckingBusState, BusDuckingController, BusDuckingEnvelopeState, BusDuckingPreset,
     BusDuckingRule, MAX_DUCKING_TIME_SECS,
+};
+pub use mixer_snapshot::{
+    ActiveSnapshotLayer, BusMixParams, DEFAULT_BUS_GAIN_DB, DEFAULT_HPF_FREQ_HZ,
+    DEFAULT_LPF_FREQ_HZ, MAX_BUS_GAIN_DB, MAX_HPF_FREQ_HZ, MAX_LPF_FREQ_HZ, MIN_BUS_GAIN_DB,
+    MIN_FILTER_CUTOFF_HZ, MixerSnapshotBlender, NamedMixerSnapshot, ResolvedBusMix,
+    SceneDuckingRule, SceneMixerPreset, SnapshotBlendMode, SnapshotBusOverride,
+    SnapshotTransitionState, TransitionCurve, db_to_linear, linear_to_db,
 };
 pub use music::{
     DEFAULT_BPM_MILLI, DEFAULT_MUSIC_TICK_RATE_HZ, DEFAULT_SUBDIVISIONS_PER_BEAT, MAX_BPM_MILLI,
