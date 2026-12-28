@@ -1,6 +1,7 @@
 pub mod bandwidth_shaper;
 pub mod client_input_redundancy_encoder;
 pub mod clock_sync_estimator;
+pub mod congestion_cwnd_controller;
 pub mod delta_codec;
 pub mod desync_forensics;
 pub mod entity_interpolation;
@@ -49,6 +50,12 @@ pub use clock_sync_estimator::{
     MAX_ALLOWED_HARD_SNAP_THRESHOLD_US, MAX_ALLOWED_MAD_FLOOR_US, MAX_ALLOWED_SLEW_PPM,
     MAX_CLOCK_SYNC_PEERS, MAX_CLOCK_SYNC_WINDOW_SIZE, MAX_MAD_THRESHOLD_BPS,
     MIN_CLOCK_SYNC_WINDOW_SIZE, MIN_MAD_THRESHOLD_BPS, PeerClockTelemetry,
+};
+pub use congestion_cwnd_controller::{
+    CONGESTION_CWND_CONTROLLER_HASH_DOMAIN, CWND_PERMILLE_SCALE, CongestionCwndController,
+    CongestionPhase, CwndConfig, CwndError, DEFAULT_CWND_BACKOFF_PERMILLE, DEFAULT_CWND_MSS_BYTES,
+    DEFAULT_INITIAL_CWND_BYTES, DEFAULT_INITIAL_SSTHRESH_BYTES, DEFAULT_MAX_CWND_BYTES,
+    DEFAULT_MIN_CWND_BYTES, DEFAULT_RTT_INFLATION_THRESHOLD_PERMILLE, NetPeerId, PeerCwndSnapshot,
 };
 pub use delta_codec::{
     BitReader, BitWriter, DEFAULT_MAX_DECODED_BYTES, DEFAULT_MAX_SNAPSHOT_LAYERS,
