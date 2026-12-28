@@ -96,6 +96,27 @@ const FIELD_ATTR_CANDIDATES: &[&str] = &[
     "tooltip",
 ];
 
+const ALLOWED_VARIANT_ATTRS: &str = "label, tooltip, skip";
+
+const VARIANT_ATTR_CANDIDATES: &[&str] = &["label", "tooltip", "skip"];
+
+#[derive(Default)]
+struct VariantConfig {
+    skip: Option<Span>,
+    label: Option<(String, Span)>,
+    tooltip: Option<(String, Span)>,
+}
+
+enum VariantAttrItem {
+    Skip(Span),
+    Label { value: String, key_span: Span },
+    Tooltip { value: String, key_span: Span },
+}
+
+struct VariantAttrList {
+    items: Vec<VariantAttrItem>,
+}
+
 fn damerau_levenshtein(a: &str, b: &str) -> usize {
     let a_chars: Vec<char> = a.chars().collect();
     let b_chars: Vec<char> = b.chars().collect();
@@ -155,6 +176,26 @@ fn suggest_field_attr(key: &str) -> Option<&'static str> {
     let max_dist = if normalized.len() <= 3 { 1 } else { 2 };
     let mut best: Option<(&'static str, usize)> = None;
     for &candidate in FIELD_ATTR_CANDIDATES {
+        let dist = damerau_levenshtein(&normalized, candidate);
+        if dist <= max_dist && best.is_none_or(|(_, best_dist)| dist < best_dist) {
+            best = Some((candidate, dist));
+        }
+    }
+    best.map(|(candidate, _)| candidate)
+}
+
+fn suggest_variant_attr(key: &str) -> Option<&'static str> {
+    let normalized = key.to_ascii_lowercase();
+    match normalized.as_str() {
+        "ignore" | "hidden" | "hide" | "omit" => return Some("skip"),
+        "name" | "title" | "display" | "display_name" => return Some("label"),
+        "tool_tip" | "desc" | "description" | "hint" | "help" => return Some("tooltip"),
+        _ => {}
+    }
+
+    let max_dist = if normalized.len() <= 3 { 1 } else { 2 };
+    let mut best: Option<(&'static str, usize)> = None;
+    for &candidate in VARIANT_ATTR_CANDIDATES {
         let dist = damerau_levenshtein(&normalized, candidate);
         if dist <= max_dist && best.is_none_or(|(_, best_dist)| dist < best_dist) {
             best = Some((candidate, dist));
@@ -386,6 +427,84 @@ impl Parse for FieldAttrList {
     }
 }
 
+impl Parse for VariantAttrList {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        if input.is_empty() {
+            return Err(Error::new(
+                input.span(),
+                format!(
+                    "empty #[inspect()] attribute on enum variant; expected one of: {ALLOWED_VARIANT_ATTRS}"
+                ),
+            ));
+        }
+
+        let mut items = Vec::new();
+        while !input.is_empty() {
+            let ident = Ident::parse_any(input).map_err(|_| {
+                Error::new(
+                    input.span(),
+                    format!(
+                        "expected #[inspect(...)] enum variant attribute name; expected one of: {ALLOWED_VARIANT_ATTRS}"
+                    ),
+                )
+            })?;
+            let key = ident.to_string();
+            match key.as_str() {
+                "label" => {
+                    let (value, _) = parse_string_attr_value(input, "label", ident.span())?;
+                    items.push(VariantAttrItem::Label {
+                        value,
+                        key_span: ident.span(),
+                    });
+                }
+                "tooltip" => {
+                    let (value, _) = parse_string_attr_value(input, "tooltip", ident.span())?;
+                    items.push(VariantAttrItem::Tooltip {
+                        value,
+                        key_span: ident.span(),
+                    });
+                }
+                "skip" => {
+                    reject_flag_arguments(input, "skip")?;
+                    items.push(VariantAttrItem::Skip(ident.span()));
+                }
+                _ => {
+                    let msg = if key == "crate" {
+                        format!(
+                            "unknown #[inspect(...)] enum variant attribute `crate`; `crate = \"...\"` is only valid as a container attribute on the enum; expected one of: {ALLOWED_VARIANT_ATTRS}"
+                        )
+                    } else if matches!(
+                        key.as_str(),
+                        "min" | "max" | "step" | "read_only" | "readonly" | "group"
+                    ) {
+                        format!(
+                            "unknown #[inspect(...)] enum variant attribute `{key}`; `{key}` is a field attribute and must be placed on a variant field rather than the enum variant; expected one of: {ALLOWED_VARIANT_ATTRS}"
+                        )
+                    } else if let Some(suggestion) = suggest_variant_attr(&key) {
+                        format!(
+                            "unknown #[inspect(...)] enum variant attribute `{key}`; did you mean `{suggestion}`? expected one of: {ALLOWED_VARIANT_ATTRS}"
+                        )
+                    } else {
+                        format!(
+                            "unknown #[inspect(...)] enum variant attribute `{key}`; expected one of: {ALLOWED_VARIANT_ATTRS}"
+                        )
+                    };
+                    return Err(Error::new(ident.span(), msg));
+                }
+            }
+            if input.peek(Token![,]) {
+                let _: Token![,] = input.parse()?;
+            } else if !input.is_empty() {
+                return Err(Error::new(
+                    input.span(),
+                    "expected `,` between #[inspect(...)] arguments",
+                ));
+            }
+        }
+        Ok(Self { items })
+    }
+}
+
 struct ContainerAttrItem {
     core_path: Path,
 }
@@ -562,20 +681,72 @@ fn parse_container_config(attrs: &[Attribute]) -> syn::Result<ContainerConfig> {
     Ok(cfg)
 }
 
-fn reject_variant_inspect_attrs(attrs: &[Attribute]) -> Option<Error> {
-    let mut combined = None;
+fn parse_variant_config(attrs: &[Attribute]) -> syn::Result<VariantConfig> {
+    let mut cfg = VariantConfig::default();
     for attr in attrs {
-        if attr.path().is_ident("inspect") {
-            combine_error(
-                &mut combined,
-                Error::new_spanned(
+        if !attr.path().is_ident("inspect") {
+            continue;
+        }
+        let meta_list = match &attr.meta {
+            Meta::List(list) if matches!(list.delimiter, MacroDelimiter::Paren(_)) => list,
+            _ => {
+                return Err(Error::new_spanned(
                     attr,
-                    "#[inspect(...)] is not supported on enum variants; place #[inspect(...)] on the enum container (`crate = \"...\"`) or on individual variant fields",
+                    "expected parenthesized enum variant attribute, e.g. #[inspect(label = \"...\", tooltip = \"...\")] or #[inspect(skip)]",
+                ));
+            }
+        };
+        if meta_list.tokens.is_empty() {
+            return Err(Error::new_spanned(
+                attr,
+                format!(
+                    "empty #[inspect()] attribute on enum variant; expected one of: {ALLOWED_VARIANT_ATTRS}"
                 ),
-            );
+            ));
+        }
+        let list: VariantAttrList = meta_list.parse_args()?;
+        for item in list.items {
+            match item {
+                VariantAttrItem::Skip(span) => {
+                    if cfg.skip.is_some() {
+                        return Err(Error::new(span, "duplicate `skip` in #[inspect(...)]"));
+                    }
+                    cfg.skip = Some(span);
+                }
+                VariantAttrItem::Label { value, key_span } => {
+                    if cfg.label.is_some() {
+                        return Err(Error::new(key_span, "duplicate `label` in #[inspect(...)]"));
+                    }
+                    cfg.label = Some((value, key_span));
+                }
+                VariantAttrItem::Tooltip { value, key_span } => {
+                    if cfg.tooltip.is_some() {
+                        return Err(Error::new(
+                            key_span,
+                            "duplicate `tooltip` in #[inspect(...)]",
+                        ));
+                    }
+                    cfg.tooltip = Some((value, key_span));
+                }
+            }
         }
     }
-    combined
+
+    if cfg.skip.is_some() {
+        let conflict = cfg
+            .label
+            .as_ref()
+            .map(|(_, span)| ("label", *span))
+            .or_else(|| cfg.tooltip.as_ref().map(|(_, span)| ("tooltip", *span)));
+        if let Some((attr_name, span)) = conflict {
+            return Err(Error::new(
+                span,
+                format!("`skip` cannot be combined with `{attr_name}` in #[inspect(...)]"),
+            ));
+        }
+    }
+
+    Ok(cfg)
 }
 
 fn parse_field_config(attrs: &[Attribute]) -> syn::Result<FieldConfig> {
@@ -983,18 +1154,45 @@ fn expand_struct(
     let struct_ident = &input.ident;
     let struct_name_str = unraw_ident(struct_ident);
 
-    let named_fields = match fields {
-        Fields::Named(fields) => Some(&fields.named),
-        Fields::Unit => None,
-        Fields::Unnamed(fields) => {
-            return Err(Error::new_spanned(
-                fields,
-                "#[derive(Inspectable)] only supports structs with named fields or unit structs; use named fields or an enum tuple variant instead",
-            ));
-        }
+    struct StructFieldEntry<'a> {
+        field_name: String,
+        member: TokenStream2,
+        field: &'a syn::Field,
+    }
+
+    let struct_fields: Vec<StructFieldEntry<'_>> = match fields {
+        Fields::Named(fields) => fields
+            .named
+            .iter()
+            .map(|field| {
+                let ident = field
+                    .ident
+                    .as_ref()
+                    .ok_or_else(|| Error::new_spanned(field, "expected named field"))?;
+                Ok(StructFieldEntry {
+                    field_name: unraw_ident(ident),
+                    member: quote!(#ident),
+                    field,
+                })
+            })
+            .collect::<syn::Result<Vec<_>>>()?,
+        Fields::Unnamed(fields) => fields
+            .unnamed
+            .iter()
+            .enumerate()
+            .map(|(idx, field)| {
+                let index = syn::Index::from(idx);
+                StructFieldEntry {
+                    field_name: idx.to_string(),
+                    member: quote!(#index),
+                    field,
+                }
+            })
+            .collect(),
+        Fields::Unit => Vec::new(),
     };
 
-    let field_count = named_fields.map_or(0, syn::punctuated::Punctuated::len);
+    let field_count = struct_fields.len();
     let mut errors: Option<Error> = None;
     let mut meta_entries = Vec::with_capacity(field_count);
     let mut ui_meta_entries = Vec::new();
@@ -1005,7 +1203,8 @@ fn expand_struct(
     let mut has_unconditional_writable_field = false;
     let value_ident = format_ident!("value");
 
-    for field in named_fields.into_iter().flatten() {
+    for entry in struct_fields {
+        let field = entry.field;
         let cfg = match parse_field_config(&field.attrs) {
             Ok(cfg) => cfg,
             Err(err) => {
@@ -1016,11 +1215,8 @@ fn expand_struct(
         if cfg.skip.is_some() {
             continue;
         }
-        let field_ident = field
-            .ident
-            .as_ref()
-            .ok_or_else(|| Error::new_spanned(field, "expected named field"))?;
-        let field_name = unraw_ident(field_ident);
+        let member = &entry.member;
+        let field_name = entry.field_name;
         let field_ty = &field.ty;
         let field_ty_str = field_ty.to_token_stream().to_string();
         let read_only = cfg.read_only.is_some();
@@ -1048,7 +1244,7 @@ fn expand_struct(
         get_arms.push(quote! {
             #(#cfg_attrs)*
             #field_name => ::core::result::Result::Ok(
-                #core_path::inspect::InspectField::to_field_value(&self.#field_ident)
+                #core_path::inspect::InspectField::to_field_value(&self.#member)
             ),
         });
 
@@ -1071,7 +1267,7 @@ fn expand_struct(
                 #field_name => {
                     #range_check
                     #core_path::inspect::InspectField::set_from_field_value(
-                        &mut self.#field_ident,
+                        &mut self.#member,
                         #field_name,
                         value,
                     )
@@ -1234,22 +1430,89 @@ fn expand_enum(
     let mut switch_variant_arms = Vec::with_capacity(variant_count);
     let mut inspect_field_types = Vec::new();
     let mut default_types = Vec::new();
+    let mut has_skipped_variant = false;
 
     let value_ident = format_ident!("value");
     let field_val_ident = format_ident!("__field_val");
 
     for variant in &data_enum.variants {
-        if let Some(err) = reject_variant_inspect_attrs(&variant.attrs) {
-            combine_error(&mut errors, err);
-        }
+        let variant_cfg = match parse_variant_config(&variant.attrs) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                combine_error(&mut errors, err);
+                VariantConfig::default()
+            }
+        };
 
         let variant_ident = &variant.ident;
         let variant_name = unraw_ident(variant_ident);
         let variant_cfg_attrs = collect_cfg_attrs(&variant.attrs);
 
+        let wildcard_pat = match &variant.fields {
+            Fields::Unit => quote!(Self::#variant_ident),
+            Fields::Unnamed(_) => quote!(Self::#variant_ident(..)),
+            Fields::Named(_) => quote!(Self::#variant_ident { .. }),
+        };
+
+        if variant_cfg.skip.is_some() {
+            has_skipped_variant = true;
+            active_variant_arms.push(quote! {
+                #(#variant_cfg_attrs)*
+                #wildcard_pat => ::core::option::Option::None,
+            });
+            field_metas_arms.push(quote! {
+                #(#variant_cfg_attrs)*
+                #wildcard_pat => &[],
+            });
+            get_field_arms.push(quote! {
+                #(#variant_cfg_attrs)*
+                #wildcard_pat => ::core::result::Result::Err(
+                    #core_path::inspect::InspectError::UnknownField(
+                        ::std::string::ToString::to_string(name)
+                    )
+                ),
+            });
+            set_field_arms.push(quote! {
+                #(#variant_cfg_attrs)*
+                #wildcard_pat => ::core::result::Result::Err(
+                    #core_path::inspect::InspectError::UnknownField(
+                        ::std::string::ToString::to_string(name)
+                    )
+                ),
+            });
+            to_field_value_arms.push(quote! {
+                #(#variant_cfg_attrs)*
+                #wildcard_pat => #core_path::inspect::FieldValue::Enum {
+                    variant: #variant_name,
+                    fields: ::std::collections::BTreeMap::new(),
+                },
+            });
+            continue;
+        }
+
         let mut parsed_fields = Vec::new();
         let mut meta_entries = Vec::new();
         let mut ui_meta_entries = Vec::new();
+
+        if variant_cfg.label.is_some() || variant_cfg.tooltip.is_some() {
+            let label_tok = match &variant_cfg.label {
+                Some((s, _)) => quote!(::core::option::Option::Some(#s)),
+                None => quote!(::core::option::Option::None),
+            };
+            let tooltip_tok = match &variant_cfg.tooltip {
+                Some((s, _)) => quote!(::core::option::Option::Some(#s)),
+                None => quote!(::core::option::Option::None),
+            };
+            ui_meta_entries.push(quote! {
+                #(#variant_cfg_attrs)*
+                #core_path::inspect::FieldUiMeta {
+                    field_name: "",
+                    label: #label_tok,
+                    group: ::core::option::Option::None,
+                    tooltip: #tooltip_tok,
+                }
+            });
+        }
 
         match &variant.fields {
             Fields::Unit => {}
@@ -1379,12 +1642,6 @@ fn expand_enum(
                 ui_metas: #variant_ui_metas_slice,
             }
         });
-
-        let wildcard_pat = match &variant.fields {
-            Fields::Unit => quote!(Self::#variant_ident),
-            Fields::Unnamed(_) => quote!(Self::#variant_ident(..)),
-            Fields::Named(_) => quote!(Self::#variant_ident { .. }),
-        };
 
         active_variant_arms.push(quote! {
             #(#variant_cfg_attrs)*
@@ -1774,6 +2031,15 @@ fn expand_enum(
             },
         )
     } else {
+        let self_guard = if has_skipped_variant {
+            quote! {
+                if (name.is_empty() || name == "self")
+                    && <Self as #core_path::inspect::Inspectable>::active_variant(self).is_some()
+            }
+        } else {
+            quote!(if name.is_empty() || name == "self")
+        };
+
         (
             quote! {
                 match self {
@@ -1786,7 +2052,7 @@ fn expand_enum(
                 }
             },
             quote! {
-                if name.is_empty() || name == "self" {
+                #self_guard {
                     return ::core::result::Result::Ok(
                         <Self as #core_path::inspect::InspectField>::to_field_value(self)
                     );
@@ -1796,7 +2062,7 @@ fn expand_enum(
                 }
             },
             quote! {
-                if name.is_empty() || name == "self" {
+                #self_guard {
                     return <Self as #core_path::inspect::InspectField>::set_from_field_value(
                         self,
                         name,
@@ -2181,21 +2447,32 @@ mod tests {
         };
         assert!(expand_err(&union_input).contains("does not support unions"));
 
-        let tuple_input: DeriveInput = parse_quote! {
-            struct BadTuple(i32, f32);
+        let newtype_input: DeriveInput = parse_quote! {
+            struct Speed(#[inspect(min = 0.0, max = 100.0, label = "Speed")] f32);
         };
-        assert!(
-            expand_err(&tuple_input)
-                .contains("only supports structs with named fields or unit structs")
-        );
+        let newtype_out = expand_ok(&newtype_input);
+        assert!(newtype_out.contains("\"Speed\""));
+        assert!(newtype_out.contains("\"0\""));
+        assert!(newtype_out.contains("self . 0"));
+        assert!(newtype_out.contains("field_ui_metas"));
+
+        let tuple_input: DeriveInput = parse_quote! {
+            struct Pair(i32, #[inspect(read_only)] f32);
+        };
+        let tuple_out = expand_ok(&tuple_input);
+        assert!(tuple_out.contains("\"0\""));
+        assert!(tuple_out.contains("\"1\""));
+        assert!(tuple_out.contains("self . 0"));
+        assert!(tuple_out.contains("self . 1"));
+        assert!(tuple_out.contains("ReadOnly"));
 
         let empty_tuple_input: DeriveInput = parse_quote! {
             struct EmptyTuple();
         };
-        assert!(
-            expand_err(&empty_tuple_input)
-                .contains("only supports structs with named fields or unit structs")
-        );
+        let empty_tuple_out = expand_ok(&empty_tuple_input);
+        assert!(empty_tuple_out.contains("_value :"));
+        assert!(!empty_tuple_out.contains("match name"));
+        assert!(empty_tuple_out.contains("\"EmptyTuple\""));
     }
 
     #[test]
@@ -2783,12 +3060,14 @@ mod tests {
         assert!(expand_err(&inverted_negative_range).contains("must not exceed"));
 
         let generic_tuple: DeriveInput = parse_quote! {
-            struct GenericTuple<T>(T, i32);
+            struct GenericTuple<T>(T, #[inspect(skip)] i32);
         };
+        let generic_tuple_out = expand_ok(&generic_tuple);
         assert!(
-            expand_err(&generic_tuple)
-                .contains("only supports structs with named fields or unit structs")
+            generic_tuple_out.contains("T : :: unbound_engine_core :: inspect :: InspectField")
         );
+        assert!(generic_tuple_out.contains("self . 0"));
+        assert!(!generic_tuple_out.contains("\"1\""));
     }
 
     #[test]
@@ -2889,14 +3168,57 @@ mod tests {
 
     #[test]
     fn enum_variant_level_inspect_attrs_and_missing_values_after_eq_fail_cleanly() {
-        let variant_attr: DeriveInput = parse_quote! {
+        let valid_variant_attrs: DeriveInput = parse_quote! {
             enum State {
                 #[inspect(skip)]
-                Hidden,
+                Hidden(i32),
+                #[inspect(label = "Running", tooltip = "Active simulation")]
                 Active(f32),
             }
         };
-        assert!(expand_err(&variant_attr).contains("not supported on enum variants"));
+        let valid_out = expand_ok(&valid_variant_attrs);
+        assert!(valid_out.contains("\"Running\""));
+        assert!(valid_out.contains("\"Active simulation\""));
+        assert!(valid_out.contains("field_name : \"\""));
+        assert!(valid_out.contains("Option :: None"));
+        assert!(valid_out.contains("active_variant (self) . is_some ()"));
+
+        let variant_typo: DeriveInput = parse_quote! {
+            enum State {
+                #[inspect(lable = "Bad")]
+                Idle,
+            }
+        };
+        assert!(expand_err(&variant_typo).contains("did you mean `label`?"));
+
+        let variant_field_attr: DeriveInput = parse_quote! {
+            enum State {
+                #[inspect(min = 0.0)]
+                Idle,
+            }
+        };
+        assert!(expand_err(&variant_field_attr).contains("is a field attribute"));
+
+        let variant_skip_with_label: DeriveInput = parse_quote! {
+            enum State {
+                #[inspect(skip, label = "Hidden")]
+                Hidden,
+            }
+        };
+        assert!(
+            expand_err(&variant_skip_with_label).contains("`skip` cannot be combined with `label`")
+        );
+
+        let variant_skip_with_tooltip: DeriveInput = parse_quote! {
+            enum State {
+                #[inspect(skip, tooltip = "Hidden")]
+                Hidden,
+            }
+        };
+        assert!(
+            expand_err(&variant_skip_with_tooltip)
+                .contains("`skip` cannot be combined with `tooltip`")
+        );
 
         let empty_min_eq: DeriveInput = parse_quote! {
             struct S {
@@ -2949,7 +3271,7 @@ mod tests {
 
         let bad_enum: DeriveInput = parse_quote! {
             enum BadEnum {
-                #[inspect(skip)]
+                #[inspect(toltip = "Unit tip")]
                 Unit,
                 Tuple(#[inspect(step = -1.0)] f32),
                 Named {
@@ -2960,7 +3282,7 @@ mod tests {
         };
         let enum_errs = expand_all_errs(&bad_enum);
         assert_eq!(enum_errs.len(), 3);
-        assert!(enum_errs[0].contains("not supported on enum variants"));
+        assert!(enum_errs[0].contains("did you mean `tooltip`?"));
         assert!(enum_errs[1].contains("finite positive number"));
         assert!(enum_errs[2].contains("must not exceed"));
     }

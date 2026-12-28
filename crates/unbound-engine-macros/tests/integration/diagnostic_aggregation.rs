@@ -301,10 +301,10 @@ use unbound_engine_macros::Inspectable;
 
 #[derive(Inspectable)]
 enum BadEnumAggregation {
-    #[inspect(skip)]
+    #[inspect(lable = "Typo")]
     #[inspect(read_only)]
     DoubleVariantAttr,
-    #[inspect(skip)]
+    #[inspect(min = 0.0)]
     MixedVariantAndTupleFields(
         #[inspect(skip, label = "BadTupleLabel")] f32,
         #[inspect(step = -0.5)] f32,
@@ -323,15 +323,14 @@ enum BadEnumAggregation {
 "#;
 
     let errors = compile_fail_diagnostics("enum_multi_variant_aggregation", source);
-    assert_eq!(errors.len(), 8, "expected 8 aggregated errors: {errors:?}");
-    assert!(errors[0].contains("not supported on enum variants"));
-    assert!(errors[1].contains("not supported on enum variants"));
-    assert!(errors[2].contains("not supported on enum variants"));
-    assert!(errors[3].contains("`skip` cannot be combined with `label`"));
-    assert!(errors[4].contains("finite positive number"));
-    assert!(errors[5].contains("`skip` cannot be combined with `group`"));
-    assert!(errors[6].contains("`skip` cannot be combined with `tooltip`"));
-    assert!(errors[7].contains("must not exceed"));
+    assert_eq!(errors.len(), 7, "expected 7 aggregated errors: {errors:?}");
+    assert!(errors[0].contains("did you mean `label`?"));
+    assert!(errors[1].contains("is a field attribute"));
+    assert!(errors[2].contains("`skip` cannot be combined with `label`"));
+    assert!(errors[3].contains("finite positive number"));
+    assert!(errors[4].contains("`skip` cannot be combined with `group`"));
+    assert!(errors[5].contains("`skip` cannot be combined with `tooltip`"));
+    assert!(errors[6].contains("must not exceed"));
 }
 
 #[test]
@@ -384,15 +383,15 @@ union U {
             "is a field attribute",
         ),
         (
-            "valid_container_reaches_tuple_struct_error",
+            "valid_container_reaches_tuple_field_error",
             r#"
 #![allow(dead_code)]
 use unbound_engine_macros::Inspectable;
 #[derive(Inspectable)]
 #[inspect(crate = "crate::core")]
-struct T(i32, f32);
+struct T(#[inspect(skip, label = "Bad")] i32, f32);
 "#,
-            "only supports structs with named fields or unit structs",
+            "`skip` cannot be combined with `label`",
         ),
     ];
 

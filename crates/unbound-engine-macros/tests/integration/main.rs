@@ -8,6 +8,7 @@ mod edge_cases;
 mod enum_and_ui_meta;
 mod extreme_syntax;
 mod hygiene_no_prelude;
+mod newtype_and_variant_meta;
 
 #[allow(dead_code)]
 mod mock_core {
