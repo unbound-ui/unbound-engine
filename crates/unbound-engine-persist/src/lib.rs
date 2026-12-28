@@ -60,6 +60,7 @@ pub mod scene_streaming;
 pub mod slot_manager;
 pub mod storage;
 pub mod value_bridge;
+pub mod world_chunk_wal;
 
 pub use audit::{
     BatchMigrationAuditReport, IndexAuditReport, IndexAuditStatus, IndexedMigrationAuditReport,
@@ -1514,6 +1515,13 @@ pub use value_bridge::{
     ENUM_VARIANT_KEY, MAX_EXACT_F64_INT, MAX_EXACT_F64_UINT, ValueConversionError,
     f64_to_f32_finite, f64_to_i32_exact, f64_to_i64_exact, f64_to_u32_exact, f64_to_u64_exact,
     f64_to_usize_exact, validate_quat_components,
+};
+pub use world_chunk_wal::{
+    ChunkCoord, DEFAULT_WAL_MAX_RECORD_BYTES, DEFAULT_WAL_MAX_UNCOMPACTED_RECORDS,
+    WAL_FORMAT_FLAGS_V1, WAL_FORMAT_VERSION, WAL_GENESIS_HASH, WAL_MIN_RECORD_LEN,
+    WAL_RECORD_HEADER_LEN, WAL_RECORD_MAGIC, WAL_RECORD_TRAILER_LEN, WORLD_CHUNK_WAL_DOMAIN,
+    WalCompactionReport, WalConfig, WalCorruptionInfo, WalCorruptionKind, WalError, WalLsn, WalOp,
+    WalRecoveryReport, WorldChunkWal, compute_logical_state_hash,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
