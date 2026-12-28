@@ -29,6 +29,7 @@ mod e5_narrative_lint_audit;
 mod e5_narrative_media_delta_patch_view;
 mod e5_narrative_media_subtitle_view;
 mod focus_navigation;
+mod hud_offscreen_waypoint_projector_tests;
 mod i18n_font_fallback_delta_patch_view;
 mod i18n_plural_rule_delta_patch_view;
 mod minimap_ping_router;
