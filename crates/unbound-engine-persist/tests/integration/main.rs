@@ -1,5 +1,6 @@
 mod adversarial_and_migration;
 mod atomic_saves_and_slots;
+mod autosave_rotation_policy_tests;
 mod cloud_sync_t3;
 mod diff_and_batch_audit;
 mod e3_scene_scope;
