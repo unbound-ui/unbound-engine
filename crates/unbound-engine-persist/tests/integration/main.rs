@@ -42,6 +42,7 @@ mod narrative_media_delta_patch_store;
 mod narrative_quest_delta_patch_store;
 mod perf_07_zero_alloc_determinism;
 mod perf_zero_alloc_and_fault_injection;
+mod save_delta_checkpoint;
 mod save_index_and_lock_t1;
 mod save_index_and_migrate_t2;
 mod save_schema_migration;
