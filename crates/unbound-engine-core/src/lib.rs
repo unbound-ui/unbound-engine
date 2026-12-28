@@ -31,6 +31,7 @@ pub mod time;
 pub mod time_machine;
 pub mod time_scale_scheduler;
 pub mod timer;
+pub mod utility_scorer;
 
 pub use app::{
     DuplicateSystemDiagnostic, EngineApp, FrameReport, Plugin, ScheduleDiagnostics, Stage, System,
@@ -158,3 +159,11 @@ pub use timer::{
     TimerEvent, TimerId, TimerMode, TimerPool,
 };
 pub use unbound_engine_macros::Inspectable;
+pub use utility_scorer::{
+    ActionEvaluation, ActionId, ConsiderationId, ConsiderationSpec, CooldownTrigger,
+    DEFAULT_DECISION_HISTORY_CAPACITY, DEFAULT_HYSTERESIS_BONUS_PPM, MAX_HYSTERESIS_BONUS_PPM,
+    MAX_PRIORITY_MULTIPLIER_PPM, ResponseCurve, ScoreAggregation, SignalId, UTILITY_SCORE_SCALE,
+    UtilityActionSpec, UtilityDecision, UtilityDecisionRecord, UtilityScorer, UtilityScorerConfig,
+    UtilityScorerError, UtilitySignalSet, clamp_ppm, sanitize_range_f32, sanitize_range_i64,
+    sanitize_unit_f32, sanitize_unit_f64,
+};
