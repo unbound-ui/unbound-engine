@@ -19,6 +19,7 @@ mod crowd_orca;
 mod dynamic_obstacle;
 mod e2_nav_bake_integrity;
 mod e4_time_machine_avoidance_carving;
+mod nav_chokepoint_queue_arbiter_integration;
 mod nav_congestion_reroute_planner;
 mod nav_flank_slot_allocator_integration;
 mod nav_jump_link_reservation_tests;
