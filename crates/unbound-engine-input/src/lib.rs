@@ -4,6 +4,7 @@ pub mod adaptive_trigger_resistance_curve;
 pub mod aim_assist_magnetism_filter;
 pub mod analog_deadzone_calibrator;
 pub mod camera_orbit_damping_filter;
+pub mod chord_macro_sequence_recognizer;
 pub mod chord_sequence_matcher;
 pub mod combo;
 pub mod conflict_matrix;
@@ -64,6 +65,12 @@ pub use camera_orbit_damping_filter::{
     CAMERA_ORBIT_INPUT_MAX_BPS, CAMERA_ORBIT_INPUT_MIN_BPS, CAMERA_ORBIT_MAX_PITCH_LIMIT_MDEG,
     CAMERA_ORBIT_MIN_PITCH_LIMIT_MDEG, CameraOrbitConfig, CameraOrbitDampingFilter,
     CameraOrbitError, CameraOrbitSample,
+};
+pub use chord_macro_sequence_recognizer::{
+    BufferedMacroFrame, CHORD_MACRO_SEQUENCE_RECOGNIZER_HASH_DOMAIN, ChordMacroDefinition,
+    ChordMacroError, ChordMacroId, ChordMacroMatch, ChordMacroProgress,
+    ChordMacroSequenceRecognizer, ChordMacroStep, DEFAULT_MACRO_RING_CAPACITY,
+    MAX_MACRO_RING_CAPACITY, MAX_MACRO_STEPS, MacroConsumePolicy, MacroInputFrame,
 };
 pub use chord_sequence_matcher::{
     CHORD_SEQUENCE_MATCHER_HASH_DOMAIN, ChordBinding, ChordEvent, ChordId, ChordKey,
