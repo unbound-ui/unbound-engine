@@ -245,6 +245,7 @@ impl Tween {
     }
 
     #[must_use]
+    #[allow(clippy::wrong_self_convention)]
     pub(crate) const fn from_value(&self) -> TweenValue {
         self.from
     }

@@ -1302,11 +1302,10 @@ fn chaos_rollback_time_machine_and_pie_interleaved_stress_convergence() {
     };
 
     let header = ReplayHeader::new(SEED, "0.1.0", "l3_chaos_arena", 60, 0, 8);
-    let mut bridge_p0 =
-        RollbackTimeMachineBridge::new(make_cfg(0), header.clone(), timeline_cfg.clone())
-            .expect("p0 bridge");
-    let mut bridge_p1 = RollbackTimeMachineBridge::new(make_cfg(1), header, timeline_cfg.clone())
-        .expect("p1 bridge");
+    let mut bridge_p0 = RollbackTimeMachineBridge::new(make_cfg(0), header.clone(), timeline_cfg)
+        .expect("p0 bridge");
+    let mut bridge_p1 =
+        RollbackTimeMachineBridge::new(make_cfg(1), header, timeline_cfg).expect("p1 bridge");
 
     let mut driver_p0 = ChaosCrossSubsystemDriver::new(SEED);
     let mut driver_p1 = ChaosCrossSubsystemDriver::new(SEED);
@@ -1660,7 +1659,7 @@ fn decode_hex(hex: &str) -> Vec<u8> {
         }
     };
     let mut out = Vec::with_capacity(raw.len() / 2);
-    for pair in raw.chunks_exact(2) {
+    for pair in raw.as_chunks::<2>().0 {
         out.push((nibble(pair[0]) << 4) | nibble(pair[1]));
     }
     out

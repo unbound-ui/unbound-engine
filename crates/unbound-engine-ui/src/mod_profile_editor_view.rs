@@ -2945,21 +2945,20 @@ fn decode_view_value(
         take_u32(format, CTX, &mut fields, "visible_lockfile_diff_count")?;
 
     let health_raw = take_str(format, CTX, &mut fields, "selected_lockfile_health")?;
-    let selected_lockfile_health =
-        LockfileHealth::from_str_strict(&health_raw).ok_or_else(|| {
-            ModProfileEditorCodecError::InvalidValue {
-                format,
-                field: "selected_lockfile_health",
-                value: health_raw,
-            }
-        })?;
+    let selected_lockfile_health = LockfileHealth::from_str_strict(&health_raw).ok_or({
+        ModProfileEditorCodecError::InvalidValue {
+            format,
+            field: "selected_lockfile_health",
+            value: health_raw,
+        }
+    })?;
 
     let selected_has_unapplied_changes =
         take_bool(format, CTX, &mut fields, "selected_has_unapplied_changes")?;
 
     let digest_hex = take_str(format, CTX, &mut fields, "digest_blake3")?;
     let digest_blake3 =
-        hex_to_hash(&digest_hex).ok_or_else(|| ModProfileEditorCodecError::InvalidValue {
+        hex_to_hash(&digest_hex).ok_or(ModProfileEditorCodecError::InvalidValue {
             format,
             field: "digest_blake3",
             value: digest_hex,
@@ -3036,19 +3035,17 @@ fn decode_filter(
     const CTX: &str = "ModProfileEditorFilter";
     let mut fields = expect_map(format, CTX, val)?;
     let min_severity = match take_opt_str(format, CTX, &mut fields, "min_severity")? {
-        Some(raw) => Some(
-            ModProfileDiffSeverity::from_str_strict(&raw).ok_or_else(|| {
-                ModProfileEditorCodecError::InvalidValue {
-                    format,
-                    field: "min_severity",
-                    value: raw,
-                }
-            })?,
-        ),
+        Some(raw) => Some(ModProfileDiffSeverity::from_str_strict(&raw).ok_or({
+            ModProfileEditorCodecError::InvalidValue {
+                format,
+                field: "min_severity",
+                value: raw,
+            }
+        })?),
         None => None,
     };
     let diff_kind = match take_opt_str(format, CTX, &mut fields, "diff_kind")? {
-        Some(raw) => Some(LockfileDiffKind::from_str_strict(&raw).ok_or_else(|| {
+        Some(raw) => Some(LockfileDiffKind::from_str_strict(&raw).ok_or({
             ModProfileEditorCodecError::InvalidValue {
                 format,
                 field: "diff_kind",
@@ -3085,7 +3082,7 @@ fn decode_profile_summary(
     let enabled_mod_count = take_u32(format, CTX, &mut fields, "enabled_mod_count")?;
     let disabled_mod_count = take_u32(format, CTX, &mut fields, "disabled_mod_count")?;
     let health_raw = take_str(format, CTX, &mut fields, "lockfile_health")?;
-    let lockfile_health = LockfileHealth::from_str_strict(&health_raw).ok_or_else(|| {
+    let lockfile_health = LockfileHealth::from_str_strict(&health_raw).ok_or({
         ModProfileEditorCodecError::InvalidValue {
             format,
             field: "lockfile_health",
@@ -3098,7 +3095,7 @@ fn decode_profile_summary(
     let has_unapplied_changes = take_bool(format, CTX, &mut fields, "has_unapplied_changes")?;
     let digest_hex = take_str(format, CTX, &mut fields, "profile_digest_blake3")?;
     let profile_digest_blake3 =
-        hex_to_hash(&digest_hex).ok_or_else(|| ModProfileEditorCodecError::InvalidValue {
+        hex_to_hash(&digest_hex).ok_or(ModProfileEditorCodecError::InvalidValue {
             format,
             field: "profile_digest_blake3",
             value: digest_hex,
@@ -3151,15 +3148,13 @@ fn decode_mod_entry(
         take_field(format, CTX, &mut fields, "tags")?,
     )?;
     let max_severity = match take_opt_str(format, CTX, &mut fields, "max_severity")? {
-        Some(raw) => Some(
-            ModProfileDiffSeverity::from_str_strict(&raw).ok_or_else(|| {
-                ModProfileEditorCodecError::InvalidValue {
-                    format,
-                    field: "max_severity",
-                    value: raw,
-                }
-            })?,
-        ),
+        Some(raw) => Some(ModProfileDiffSeverity::from_str_strict(&raw).ok_or({
+            ModProfileEditorCodecError::InvalidValue {
+                format,
+                field: "max_severity",
+                value: raw,
+            }
+        })?),
         None => None,
     };
     let badges_raw = expect_list(
@@ -3195,7 +3190,7 @@ fn decode_entry_badge(
     const CTX: &str = "ModProfileEntryBadge";
     let mut fields = expect_map(format, CTX, val)?;
     let kind_raw = take_str(format, CTX, &mut fields, "kind")?;
-    let kind = ModProfileEntryBadgeKind::from_str_strict(&kind_raw).ok_or_else(|| {
+    let kind = ModProfileEntryBadgeKind::from_str_strict(&kind_raw).ok_or({
         ModProfileEditorCodecError::InvalidValue {
             format,
             field: "kind",
@@ -3203,7 +3198,7 @@ fn decode_entry_badge(
         }
     })?;
     let sev_raw = take_str(format, CTX, &mut fields, "severity")?;
-    let severity = ModProfileDiffSeverity::from_str_strict(&sev_raw).ok_or_else(|| {
+    let severity = ModProfileDiffSeverity::from_str_strict(&sev_raw).ok_or({
         ModProfileEditorCodecError::InvalidValue {
             format,
             field: "severity",
@@ -3229,7 +3224,7 @@ fn decode_lockfile_diff(
     let mut fields = expect_map(format, CTX, val)?;
     let mod_id = take_str(format, CTX, &mut fields, "mod_id")?;
     let kind_raw = take_str(format, CTX, &mut fields, "kind")?;
-    let kind = LockfileDiffKind::from_str_strict(&kind_raw).ok_or_else(|| {
+    let kind = LockfileDiffKind::from_str_strict(&kind_raw).ok_or({
         ModProfileEditorCodecError::InvalidValue {
             format,
             field: "kind",
@@ -3237,7 +3232,7 @@ fn decode_lockfile_diff(
         }
     })?;
     let sev_raw = take_str(format, CTX, &mut fields, "severity")?;
-    let severity = ModProfileDiffSeverity::from_str_strict(&sev_raw).ok_or_else(|| {
+    let severity = ModProfileDiffSeverity::from_str_strict(&sev_raw).ok_or({
         ModProfileEditorCodecError::InvalidValue {
             format,
             field: "severity",

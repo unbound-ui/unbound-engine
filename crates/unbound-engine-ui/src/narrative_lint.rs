@@ -1572,7 +1572,7 @@ fn conjuncts_contradict(conjuncts: &[&ConditionExpr]) -> bool {
         }
     }
 
-    for (quest_id, _) in &quest_stages {
+    for quest_id in quest_stages.keys() {
         if quest_statuses.get(quest_id) == Some(&QuestStatus::Inactive) {
             return true;
         }

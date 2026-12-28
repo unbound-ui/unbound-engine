@@ -3707,14 +3707,13 @@ fn decode_view_value(
         take_bool(format, CTX, &mut fields, "bilingual_subtitles_enabled")?;
 
     let transport_raw = take_str(format, CTX, &mut fields, "transport_state")?;
-    let transport_state =
-        PlaybackTransportState::from_str_strict(&transport_raw).ok_or_else(|| {
-            NarrativeMediaSubtitleCodecError::InvalidValue {
-                format,
-                field: "transport_state",
-                value: transport_raw,
-            }
-        })?;
+    let transport_state = PlaybackTransportState::from_str_strict(&transport_raw).ok_or({
+        NarrativeMediaSubtitleCodecError::InvalidValue {
+            format,
+            field: "transport_state",
+            value: transport_raw,
+        }
+    })?;
 
     let active_line_key = take_opt_str(format, CTX, &mut fields, "active_line_key")?;
     let playhead_ms = take_u32(format, CTX, &mut fields, "playhead_ms")?;
@@ -3725,7 +3724,7 @@ fn decode_view_value(
 
     let digest_hex = take_str(format, CTX, &mut fields, "digest_blake3")?;
     let digest_blake3 =
-        hex_to_hash(&digest_hex).ok_or_else(|| NarrativeMediaSubtitleCodecError::InvalidValue {
+        hex_to_hash(&digest_hex).ok_or(NarrativeMediaSubtitleCodecError::InvalidValue {
             format,
             field: "digest_blake3",
             value: digest_hex,
@@ -3806,7 +3805,7 @@ fn decode_accessibility(
     const CTX: &str = "SubtitleAccessibilityPrefs";
     let mut fields = expect_map(format, CTX, val)?;
     let font_raw = take_str(format, CTX, &mut fields, "font_scale")?;
-    let font_scale = SubtitleFontScale::from_str_strict(&font_raw).ok_or_else(|| {
+    let font_scale = SubtitleFontScale::from_str_strict(&font_raw).ok_or({
         NarrativeMediaSubtitleCodecError::InvalidValue {
             format,
             field: "font_scale",
@@ -3815,7 +3814,7 @@ fn decode_accessibility(
     })?;
     let high_contrast_background = take_bool(format, CTX, &mut fields, "high_contrast_background")?;
     let pos_raw = take_str(format, CTX, &mut fields, "position")?;
-    let position = SubtitlePosition::from_str_strict(&pos_raw).ok_or_else(|| {
+    let position = SubtitlePosition::from_str_strict(&pos_raw).ok_or({
         NarrativeMediaSubtitleCodecError::InvalidValue {
             format,
             field: "position",
@@ -3823,7 +3822,7 @@ fn decode_accessibility(
         }
     })?;
     let dir_raw = take_str(format, CTX, &mut fields, "direction_hint")?;
-    let direction_hint = text_dir_from_str_strict(&dir_raw).ok_or_else(|| {
+    let direction_hint = text_dir_from_str_strict(&dir_raw).ok_or({
         NarrativeMediaSubtitleCodecError::InvalidValue {
             format,
             field: "direction_hint",
@@ -3858,7 +3857,7 @@ fn decode_filter(
     let mut alert_kinds = BTreeSet::new();
     for item in kinds_raw {
         let raw = expect_str(format, "alert_kinds", item)?;
-        let kind = MediaSubtitleAlertKind::from_str_strict(&raw).ok_or_else(|| {
+        let kind = MediaSubtitleAlertKind::from_str_strict(&raw).ok_or({
             NarrativeMediaSubtitleCodecError::InvalidValue {
                 format,
                 field: "alert_kinds",
@@ -3944,7 +3943,7 @@ fn decode_voiceover(
     let audio_path = take_opt_str(format, CTX, &mut fields, "audio_path")?;
     let duration_ms = take_u32(format, CTX, &mut fields, "duration_ms")?;
     let status_raw = take_str(format, CTX, &mut fields, "match_status")?;
-    let match_status = TrackMatchStatus::from_str_strict(&status_raw).ok_or_else(|| {
+    let match_status = TrackMatchStatus::from_str_strict(&status_raw).ok_or({
         NarrativeMediaSubtitleCodecError::InvalidValue {
             format,
             field: "match_status",
@@ -3976,7 +3975,7 @@ fn decode_subtitle(
     let matched_locale = take_opt_str(format, CTX, &mut fields, "matched_locale")?;
     let origin_mount_id = take_opt_str(format, CTX, &mut fields, "origin_mount_id")?;
     let status_raw = take_str(format, CTX, &mut fields, "match_status")?;
-    let match_status = TrackMatchStatus::from_str_strict(&status_raw).ok_or_else(|| {
+    let match_status = TrackMatchStatus::from_str_strict(&status_raw).ok_or({
         NarrativeMediaSubtitleCodecError::InvalidValue {
             format,
             field: "match_status",
@@ -3985,7 +3984,7 @@ fn decode_subtitle(
     })?;
     let fallback_depth = take_opt_u8(format, CTX, &mut fields, "fallback_depth")?;
     let dir_raw = take_str(format, CTX, &mut fields, "resolved_direction")?;
-    let resolved_direction = resolved_dir_from_str_strict(&dir_raw).ok_or_else(|| {
+    let resolved_direction = resolved_dir_from_str_strict(&dir_raw).ok_or({
         NarrativeMediaSubtitleCodecError::InvalidValue {
             format,
             field: "resolved_direction",
@@ -4024,7 +4023,7 @@ fn decode_active_cue(
     let subtitle_key = take_str(format, CTX, &mut fields, "subtitle_key")?;
     let text = take_str(format, CTX, &mut fields, "text")?;
     let dir_raw = take_str(format, CTX, &mut fields, "resolved_direction")?;
-    let resolved_direction = resolved_dir_from_str_strict(&dir_raw).ok_or_else(|| {
+    let resolved_direction = resolved_dir_from_str_strict(&dir_raw).ok_or({
         NarrativeMediaSubtitleCodecError::InvalidValue {
             format,
             field: "resolved_direction",
@@ -4056,17 +4055,16 @@ fn decode_line_summary(
     let duration_ms = take_u32(format, CTX, &mut fields, "duration_ms")?;
 
     let pvo_raw = take_str(format, CTX, &mut fields, "primary_voiceover_status")?;
-    let primary_voiceover_status =
-        TrackMatchStatus::from_str_strict(&pvo_raw).ok_or_else(|| {
-            NarrativeMediaSubtitleCodecError::InvalidValue {
-                format,
-                field: "primary_voiceover_status",
-                value: pvo_raw,
-            }
-        })?;
+    let primary_voiceover_status = TrackMatchStatus::from_str_strict(&pvo_raw).ok_or({
+        NarrativeMediaSubtitleCodecError::InvalidValue {
+            format,
+            field: "primary_voiceover_status",
+            value: pvo_raw,
+        }
+    })?;
     let secondary_voiceover_status =
         match take_opt_str(format, CTX, &mut fields, "secondary_voiceover_status")? {
-            Some(raw) => Some(TrackMatchStatus::from_str_strict(&raw).ok_or_else(|| {
+            Some(raw) => Some(TrackMatchStatus::from_str_strict(&raw).ok_or({
                 NarrativeMediaSubtitleCodecError::InvalidValue {
                     format,
                     field: "secondary_voiceover_status",
@@ -4076,17 +4074,16 @@ fn decode_line_summary(
             None => None,
         };
     let psub_raw = take_str(format, CTX, &mut fields, "primary_subtitle_status")?;
-    let primary_subtitle_status =
-        TrackMatchStatus::from_str_strict(&psub_raw).ok_or_else(|| {
-            NarrativeMediaSubtitleCodecError::InvalidValue {
-                format,
-                field: "primary_subtitle_status",
-                value: psub_raw,
-            }
-        })?;
+    let primary_subtitle_status = TrackMatchStatus::from_str_strict(&psub_raw).ok_or({
+        NarrativeMediaSubtitleCodecError::InvalidValue {
+            format,
+            field: "primary_subtitle_status",
+            value: psub_raw,
+        }
+    })?;
     let secondary_subtitle_status =
         match take_opt_str(format, CTX, &mut fields, "secondary_subtitle_status")? {
-            Some(raw) => Some(TrackMatchStatus::from_str_strict(&raw).ok_or_else(|| {
+            Some(raw) => Some(TrackMatchStatus::from_str_strict(&raw).ok_or({
                 NarrativeMediaSubtitleCodecError::InvalidValue {
                     format,
                     field: "secondary_subtitle_status",
@@ -4101,7 +4098,7 @@ fn decode_line_summary(
     let alert_count = take_u32(format, CTX, &mut fields, "alert_count")?;
     let digest_hex = take_str(format, CTX, &mut fields, "line_digest_blake3")?;
     let line_digest_blake3 =
-        hex_to_hash(&digest_hex).ok_or_else(|| NarrativeMediaSubtitleCodecError::InvalidValue {
+        hex_to_hash(&digest_hex).ok_or(NarrativeMediaSubtitleCodecError::InvalidValue {
             format,
             field: "line_digest_blake3",
             value: digest_hex,
@@ -4142,7 +4139,7 @@ fn decode_alert(
     const CTX: &str = "MediaSubtitleAlertView";
     let mut fields = expect_map(format, CTX, val)?;
     let kind_raw = take_str(format, CTX, &mut fields, "kind")?;
-    let kind = MediaSubtitleAlertKind::from_str_strict(&kind_raw).ok_or_else(|| {
+    let kind = MediaSubtitleAlertKind::from_str_strict(&kind_raw).ok_or({
         NarrativeMediaSubtitleCodecError::InvalidValue {
             format,
             field: "kind",
@@ -4150,7 +4147,7 @@ fn decode_alert(
         }
     })?;
     let sev_raw = take_str(format, CTX, &mut fields, "severity")?;
-    let severity = MediaSubtitleAlertSeverity::from_str_strict(&sev_raw).ok_or_else(|| {
+    let severity = MediaSubtitleAlertSeverity::from_str_strict(&sev_raw).ok_or({
         NarrativeMediaSubtitleCodecError::InvalidValue {
             format,
             field: "severity",

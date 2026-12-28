@@ -606,9 +606,10 @@ fn diff_preview_json_ron_buffer_reuse_and_strict_roundtrip_validation() {
     assert!(diff.unresolved_blocking_delta > 0);
     assert!(
         diff.added_host_capabilities
-            .contains(&"load_native_plugin".to_string())
+            .iter()
+            .any(|s| s == "load_native_plugin")
     );
-    assert!(diff.added_network_domains.contains(&"*".to_string()));
+    assert!(diff.added_network_domains.iter().any(|s| s == "*"));
     assert_eq!(diff.diff_digest_blake3.len(), 64);
 
     // Snapshot-level diff

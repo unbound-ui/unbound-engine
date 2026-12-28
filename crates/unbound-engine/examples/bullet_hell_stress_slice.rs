@@ -221,6 +221,7 @@ fn spawn_bullet_wave(
     count
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_bullet_state_hash(
     app: &EngineApp,
     player_pos: Vec2,

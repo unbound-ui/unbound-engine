@@ -605,20 +605,20 @@ pub fn audit_i18n_qa_with_config(table: &LocalizationTable, config: &I18nQaConfi
                             ),
                         });
                     }
-                    (LocEntry::Plural(base_forms), LocEntry::Plural(target_forms)) => {
-                        if base_forms.zero.is_some() && target_forms.zero.is_none() {
-                            issues.push(I18nQaIssue {
-                                kind: I18nQaIssueKind::MissingPluralBranch,
-                                severity: I18nQaIssueKind::MissingPluralBranch.severity(),
-                                locale,
-                                key: key.clone(),
-                                form: "zero".to_owned(),
-                                detail: format!(
-                                    "missing 'zero' plural branch defined in base locale '{}'",
-                                    base_locale.tag()
-                                ),
-                            });
-                        }
+                    (LocEntry::Plural(base_forms), LocEntry::Plural(target_forms))
+                        if base_forms.zero.is_some() && target_forms.zero.is_none() =>
+                    {
+                        issues.push(I18nQaIssue {
+                            kind: I18nQaIssueKind::MissingPluralBranch,
+                            severity: I18nQaIssueKind::MissingPluralBranch.severity(),
+                            locale,
+                            key: key.clone(),
+                            form: "zero".to_owned(),
+                            detail: format!(
+                                "missing 'zero' plural branch defined in base locale '{}'",
+                                base_locale.tag()
+                            ),
+                        });
                     }
                     _ => {}
                 }

@@ -219,7 +219,7 @@ impl InMemoryNetSim {
         for tick in self.next_deliver_tick..=self.current_tick {
             let slot = (tick % (NEAR_SCHEDULE_SLOTS as u64)) as usize;
             if let Some(mut far_batch) = self.far_scheduled.remove(&tick) {
-                self.near_slots[slot].extend(far_batch.drain(..));
+                self.near_slots[slot].append(&mut far_batch);
                 if self.free_far_batches.len() < MAX_FREE_FAR_BATCHES {
                     self.free_far_batches.push(far_batch);
                 }
@@ -376,7 +376,7 @@ impl NetTransport for InMemoryNetSim {
         out.clear();
         self.deliver_due_packets();
         if let Some(inbox) = self.inboxes.get_mut(&receiver) {
-            out.extend(inbox.drain(..));
+            out.append(inbox);
         }
     }
 }

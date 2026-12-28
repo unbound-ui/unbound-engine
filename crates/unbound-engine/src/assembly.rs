@@ -432,7 +432,7 @@ pub fn crash_blackbox_record_tick_boundary_system(ctx: &mut SystemContext<'_>) {
     };
     input_snapshot.tick = tick;
 
-    let record_checkpoint = tick % checkpoint_interval == 0;
+    let record_checkpoint = tick.is_multiple_of(checkpoint_interval);
     if recorder
         .record_tick_boundary(
             tick,

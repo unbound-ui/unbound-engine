@@ -91,7 +91,7 @@ fn build_memory_mod(
     let mut integrity_files = BTreeMap::new();
     for (path, bytes) in files {
         mount
-            .insert(*path, bytes.to_vec())
+            .insert(path, bytes.to_vec())
             .map_err(|err| err.to_string())?;
         integrity_files.insert(
             (*path).to_owned(),

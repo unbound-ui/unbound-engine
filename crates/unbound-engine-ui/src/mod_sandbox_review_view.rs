@@ -3248,17 +3248,16 @@ fn decode_view_value(
     let view_revision = take_u64(format, CTX, &mut fields, "view_revision")?;
 
     let active_preset_raw = take_str(format, CTX, &mut fields, "active_preset")?;
-    let active_preset =
-        SandboxQuotaPreset::from_str_strict(&active_preset_raw).ok_or_else(|| {
-            ModSandboxReviewCodecError::InvalidValue {
-                format,
-                field: "active_preset",
-                value: active_preset_raw,
-            }
-        })?;
+    let active_preset = SandboxQuotaPreset::from_str_strict(&active_preset_raw).ok_or({
+        ModSandboxReviewCodecError::InvalidValue {
+            format,
+            field: "active_preset",
+            value: active_preset_raw,
+        }
+    })?;
 
     let comparison_preset = match take_opt_str(format, CTX, &mut fields, "comparison_preset")? {
-        Some(raw) => Some(SandboxQuotaPreset::from_str_strict(&raw).ok_or_else(|| {
+        Some(raw) => Some(SandboxQuotaPreset::from_str_strict(&raw).ok_or({
             ModSandboxReviewCodecError::InvalidValue {
                 format,
                 field: "comparison_preset",
@@ -3272,7 +3271,7 @@ fn decode_view_value(
     let selected_violation_id = take_opt_str(format, CTX, &mut fields, "selected_violation_id")?;
 
     let sort_raw = take_str(format, CTX, &mut fields, "sort_order")?;
-    let sort_order = SandboxReviewSortOrder::from_str_strict(&sort_raw).ok_or_else(|| {
+    let sort_order = SandboxReviewSortOrder::from_str_strict(&sort_raw).ok_or({
         ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "sort_order",
@@ -3282,7 +3281,7 @@ fn decode_view_value(
 
     let digest_hex = take_str(format, CTX, &mut fields, "digest_blake3")?;
     let digest_blake3 =
-        hex_to_hash(&digest_hex).ok_or_else(|| ModSandboxReviewCodecError::InvalidValue {
+        hex_to_hash(&digest_hex).ok_or(ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "digest_blake3",
             value: digest_hex,
@@ -3347,30 +3346,27 @@ fn decode_filter(
     const CTX: &str = "ModSandboxReviewFilter";
     let mut fields = expect_map(format, CTX, val)?;
     let severity = match take_opt_str(format, CTX, &mut fields, "severity")? {
-        Some(raw) => Some(
-            SandboxFindingSeverity::from_str_strict(&raw).ok_or_else(|| {
-                ModSandboxReviewCodecError::InvalidValue {
-                    format,
-                    field: "severity",
-                    value: raw,
-                }
-            })?,
-        ),
+        Some(raw) => Some(SandboxFindingSeverity::from_str_strict(&raw).ok_or({
+            ModSandboxReviewCodecError::InvalidValue {
+                format,
+                field: "severity",
+                value: raw,
+            }
+        })?),
         None => None,
     };
-    let category =
-        match take_opt_str(format, CTX, &mut fields, "category")? {
-            Some(raw) => Some(SandboxViolationCategory::from_str_strict(&raw).ok_or_else(
-                || ModSandboxReviewCodecError::InvalidValue {
-                    format,
-                    field: "category",
-                    value: raw,
-                },
-            )?),
-            None => None,
-        };
+    let category = match take_opt_str(format, CTX, &mut fields, "category")? {
+        Some(raw) => Some(SandboxViolationCategory::from_str_strict(&raw).ok_or(
+            ModSandboxReviewCodecError::InvalidValue {
+                format,
+                field: "category",
+                value: raw,
+            },
+        )?),
+        None => None,
+    };
     let pack_kind = match take_opt_str(format, CTX, &mut fields, "pack_kind")? {
-        Some(raw) => Some(ModPackKind::from_str_strict(&raw).ok_or_else(|| {
+        Some(raw) => Some(ModPackKind::from_str_strict(&raw).ok_or({
             ModSandboxReviewCodecError::InvalidValue {
                 format,
                 field: "pack_kind",
@@ -3380,7 +3376,7 @@ fn decode_filter(
         None => None,
     };
     let badge = match take_opt_str(format, CTX, &mut fields, "badge")? {
-        Some(raw) => Some(SandboxReviewBadge::from_str_strict(&raw).ok_or_else(|| {
+        Some(raw) => Some(SandboxReviewBadge::from_str_strict(&raw).ok_or({
             ModSandboxReviewCodecError::InvalidValue {
                 format,
                 field: "badge",
@@ -3426,7 +3422,7 @@ fn decode_summary(
     )?;
     let mut counts_by_severity = BTreeMap::new();
     for (k, v) in sev_map {
-        let sev = SandboxFindingSeverity::from_str_strict(&k).ok_or_else(|| {
+        let sev = SandboxFindingSeverity::from_str_strict(&k).ok_or({
             ModSandboxReviewCodecError::InvalidValue {
                 format,
                 field: "counts_by_severity",
@@ -3444,7 +3440,7 @@ fn decode_summary(
     )?;
     let mut counts_by_category = BTreeMap::new();
     for (k, v) in cat_map {
-        let cat = SandboxViolationCategory::from_str_strict(&k).ok_or_else(|| {
+        let cat = SandboxViolationCategory::from_str_strict(&k).ok_or({
             ModSandboxReviewCodecError::InvalidValue {
                 format,
                 field: "counts_by_category",
@@ -3456,7 +3452,7 @@ fn decode_summary(
     }
 
     let verdict_raw = take_str(format, CTX, &mut fields, "overall_verdict")?;
-    let overall_verdict = SandboxReviewVerdict::from_str_strict(&verdict_raw).ok_or_else(|| {
+    let overall_verdict = SandboxReviewVerdict::from_str_strict(&verdict_raw).ok_or({
         ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "overall_verdict",
@@ -3493,7 +3489,7 @@ fn decode_pack(
     let pack_version = take_str(format, CTX, &mut fields, "pack_version")?;
 
     let kind_raw = take_str(format, CTX, &mut fields, "pack_kind")?;
-    let pack_kind = ModPackKind::from_str_strict(&kind_raw).ok_or_else(|| {
+    let pack_kind = ModPackKind::from_str_strict(&kind_raw).ok_or({
         ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "pack_kind",
@@ -3504,7 +3500,7 @@ fn decode_pack(
     let base_pack_id = take_opt_str(format, CTX, &mut fields, "base_pack_id")?;
 
     let audited_raw = take_str(format, CTX, &mut fields, "audited_preset")?;
-    let audited_preset = SandboxQuotaPreset::from_str_strict(&audited_raw).ok_or_else(|| {
+    let audited_preset = SandboxQuotaPreset::from_str_strict(&audited_raw).ok_or({
         ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "audited_preset",
@@ -3513,19 +3509,18 @@ fn decode_pack(
     })?;
 
     let evaluated_raw = take_str(format, CTX, &mut fields, "evaluated_preset")?;
-    let evaluated_preset =
-        SandboxQuotaPreset::from_str_strict(&evaluated_raw).ok_or_else(|| {
-            ModSandboxReviewCodecError::InvalidValue {
-                format,
-                field: "evaluated_preset",
-                value: evaluated_raw,
-            }
-        })?;
+    let evaluated_preset = SandboxQuotaPreset::from_str_strict(&evaluated_raw).ok_or({
+        ModSandboxReviewCodecError::InvalidValue {
+            format,
+            field: "evaluated_preset",
+            value: evaluated_raw,
+        }
+    })?;
 
     let audit_tick = take_u64(format, CTX, &mut fields, "audit_tick")?;
 
     let badge_raw = take_str(format, CTX, &mut fields, "badge")?;
-    let badge = SandboxReviewBadge::from_str_strict(&badge_raw).ok_or_else(|| {
+    let badge = SandboxReviewBadge::from_str_strict(&badge_raw).ok_or({
         ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "badge",
@@ -3534,7 +3529,7 @@ fn decode_pack(
     })?;
 
     let verdict_raw = take_str(format, CTX, &mut fields, "verdict")?;
-    let verdict = SandboxReviewVerdict::from_str_strict(&verdict_raw).ok_or_else(|| {
+    let verdict = SandboxReviewVerdict::from_str_strict(&verdict_raw).ok_or({
         ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "verdict",
@@ -3543,7 +3538,7 @@ fn decode_pack(
     })?;
 
     let disp_raw = take_str(format, CTX, &mut fields, "disposition")?;
-    let disposition = SandboxPackDisposition::from_str_strict(&disp_raw).ok_or_else(|| {
+    let disposition = SandboxPackDisposition::from_str_strict(&disp_raw).ok_or({
         ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "disposition",
@@ -3558,7 +3553,7 @@ fn decode_pack(
 
     let digest_hex = take_str(format, CTX, &mut fields, "pack_digest_blake3")?;
     let pack_digest_blake3 =
-        hex_to_hash(&digest_hex).ok_or_else(|| ModSandboxReviewCodecError::InvalidValue {
+        hex_to_hash(&digest_hex).ok_or(ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "pack_digest_blake3",
             value: digest_hex,
@@ -3626,7 +3621,7 @@ fn decode_quota_metric(
     const CTX: &str = "SandboxQuotaMetricView";
     let mut fields = expect_map(format, CTX, val)?;
     let metric_raw = take_str(format, CTX, &mut fields, "metric")?;
-    let metric = SandboxQuotaMetricKind::from_str_strict(&metric_raw).ok_or_else(|| {
+    let metric = SandboxQuotaMetricKind::from_str_strict(&metric_raw).ok_or({
         ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "metric",
@@ -3638,7 +3633,7 @@ fn decode_quota_metric(
     let usage_bps = take_u32(format, CTX, &mut fields, "usage_bps")?;
     let warn_threshold_bps = take_u32(format, CTX, &mut fields, "warn_threshold_bps")?;
     let badge_raw = take_str(format, CTX, &mut fields, "badge")?;
-    let badge = SandboxReviewBadge::from_str_strict(&badge_raw).ok_or_else(|| {
+    let badge = SandboxReviewBadge::from_str_strict(&badge_raw).ok_or({
         ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "badge",
@@ -3665,7 +3660,7 @@ fn decode_violation(
     let violation_id = take_str(format, CTX, &mut fields, "violation_id")?;
     let pack_id = take_str(format, CTX, &mut fields, "pack_id")?;
     let kind_raw = take_str(format, CTX, &mut fields, "pack_kind")?;
-    let pack_kind = ModPackKind::from_str_strict(&kind_raw).ok_or_else(|| {
+    let pack_kind = ModPackKind::from_str_strict(&kind_raw).ok_or({
         ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "pack_kind",
@@ -3673,7 +3668,7 @@ fn decode_violation(
         }
     })?;
     let cat_raw = take_str(format, CTX, &mut fields, "category")?;
-    let category = SandboxViolationCategory::from_str_strict(&cat_raw).ok_or_else(|| {
+    let category = SandboxViolationCategory::from_str_strict(&cat_raw).ok_or({
         ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "category",
@@ -3681,7 +3676,7 @@ fn decode_violation(
         }
     })?;
     let sev_raw = take_str(format, CTX, &mut fields, "severity")?;
-    let severity = SandboxFindingSeverity::from_str_strict(&sev_raw).ok_or_else(|| {
+    let severity = SandboxFindingSeverity::from_str_strict(&sev_raw).ok_or({
         ModSandboxReviewCodecError::InvalidValue {
             format,
             field: "severity",

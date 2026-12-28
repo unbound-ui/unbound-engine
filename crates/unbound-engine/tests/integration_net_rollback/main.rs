@@ -201,7 +201,7 @@ impl TimeMachineDriver for DeterministicMultiLayerWorld {
             self.input_checksum = self
                 .input_checksum
                 .wrapping_mul(131)
-                .wrapping_add(u64::from(accel.unsigned_abs()))
+                .wrapping_add(accel.unsigned_abs())
                 .wrapping_add(u64::from(jump));
         }
 
@@ -575,10 +575,8 @@ fn injected_physics_bit_flip_triggers_desync_bundle_and_exact_bisection() {
                         detected_desync = Some(details);
                     }
                 }
-                NetBridgeEvent::DesyncBundleExported(artifact) => {
-                    if exported_bundle.is_none() {
-                        exported_bundle = Some(artifact);
-                    }
+                NetBridgeEvent::DesyncBundleExported(artifact) if exported_bundle.is_none() => {
+                    exported_bundle = Some(artifact);
                 }
                 _ => {}
             }

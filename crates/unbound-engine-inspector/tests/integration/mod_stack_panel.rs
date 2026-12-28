@@ -296,8 +296,8 @@ fn single_mod_clean_and_fault_boundaries_handle_edge_cases_without_panic() {
 
     let clean_view = ModStackPanelView::from_input(&ModStackPanelInput {
         mount_stack: Some(&stack),
-        active_mods: &[solo_record.clone()],
-        manifests: &[solo_manifest.clone()],
+        active_mods: std::slice::from_ref(&solo_record),
+        manifests: std::slice::from_ref(&solo_manifest),
         fingerprint: None,
         config_patch_reports: &[],
     });

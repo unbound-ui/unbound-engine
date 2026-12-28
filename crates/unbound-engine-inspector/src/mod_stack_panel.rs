@@ -150,10 +150,7 @@ impl ModStackPanelFilter {
         {
             return false;
         }
-        if !self.severities.is_empty() && !self.severities.contains(&severity) {
-            return false;
-        }
-        true
+        !(!self.severities.is_empty() && !self.severities.contains(&severity))
     }
 
     fn matches_capabilities(&self, caps: &BTreeSet<ModCapability>) -> bool {

@@ -411,7 +411,7 @@ fn editor_anim_graph_and_event_bp_panels_undo_redo_and_timeline_scrub_linkage() 
                 allow_self_transition: false,
                 condition: TransitionConditionDoc::ParamCmp {
                     param: "speed".to_owned(),
-                    op: CompareOpDoc::GreaterOrEqual,
+                    op: unbound_engine_inspector::CompareOpDoc::GreaterOrEqual,
                     rhs: AnimParamValueDoc::Float(0.0),
                 },
             },
@@ -466,19 +466,22 @@ fn editor_anim_graph_and_event_bp_panels_undo_redo_and_timeline_scrub_linkage() 
     // TimelinePanel TimeMachine cursor scrub linkage
     let make_step_report = |tick: u64| StepExecutionReport {
         tick,
+        frame_count: tick,
         fixed_steps: 1,
-        world_hash: [0u8; 32],
-        world_hash_hex: String::new(),
-        layered_hash: SerializedLayeredWorldHash {
-            world_hash_hex: String::new(),
-            ecs_hash_hex: String::new(),
-            physics_hash_hex: String::new(),
-            nav_hash_hex: String::new(),
-            input_hash_hex: String::new(),
-            rng_clock_hash_hex: String::new(),
-            animation_hash_hex: String::new(),
+        entity_count: 0,
+        world_hash: String::new(),
+        layered_hash: SerializedLayeredWorldHash::default(),
+        frame_budget: FrameBudgetSummary {
+            fixed_dt_ms: 16.6667,
+            max_frame_dt_ms: 50.0,
+            max_fixed_steps_per_frame: 4,
+            time_scale: 1.0,
+            accumulator_ms: 0.0,
+            interpolation_alpha: 0.0,
+            frame_dt_ms: 16.6667,
+            budget_utilization: 1.0,
+            clamped: false,
         },
-        frame_budget: FrameBudgetSummary::default(),
     };
     shell.timeline.record_step(make_step_report(10));
     shell.timeline.record_step(make_step_report(20));

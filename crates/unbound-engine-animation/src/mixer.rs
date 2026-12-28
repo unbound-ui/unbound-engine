@@ -854,7 +854,7 @@ impl AnimationLayer {
         event_scratch: &mut Vec<AnimationEvent>,
     ) -> (RootMotionDelta, f32) {
         if !self.pending_events.is_empty() {
-            out_events.extend(self.pending_events.drain(..));
+            out_events.append(&mut self.pending_events);
         }
         if !dt.is_finite() || dt <= 0.0 {
             return (RootMotionDelta::ZERO, 0.0);

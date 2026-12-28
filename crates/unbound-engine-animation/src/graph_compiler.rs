@@ -1152,9 +1152,7 @@ impl AnimGraphEvalState {
         dt_fixed: f32,
     ) -> AnimGraphStepOutput {
         let dt = sanitize_non_negative_f32(dt_fixed);
-        for flag in &mut self.triggers_consumed_this_tick {
-            *flag = false;
-        }
+        self.triggers_consumed_this_tick.fill(false);
 
         // Advance node playback clocks deterministically.
         for (node_idx, node) in graph.nodes.iter().enumerate() {

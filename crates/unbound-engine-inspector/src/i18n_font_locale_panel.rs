@@ -768,10 +768,7 @@ impl I18nFontLocaleFilter {
         {
             return false;
         }
-        if !self.severities.is_empty() && !self.severities.contains(&severity) {
-            return false;
-        }
-        true
+        !(!self.severities.is_empty() && !self.severities.contains(&severity))
     }
 
     fn matches_font(&self, font_id: Option<&str>, font_family: Option<&str>) -> bool {

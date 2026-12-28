@@ -330,7 +330,7 @@ impl ReusingPeerNode {
         }
         self.session.flush_outbound(transport);
         self.session.drain_events_into(&mut self.events_buf);
-        self.events.extend(self.events_buf.drain(..));
+        self.events.append(&mut self.events_buf);
         stalled
     }
 }
@@ -536,7 +536,7 @@ fn steady_state_inmemory_net_sim_near_schedule_and_poll_recv_into_is_zero_alloc(
         burst_loss_len: 0,
         blackout_windows: Vec::new(),
     };
-    let mut sim = InMemoryNetSim::new(0x51A0_228, profile).unwrap();
+    let mut sim = InMemoryNetSim::new(0x051A_0228, profile).unwrap();
     let mut recv_buf = Vec::with_capacity(64);
     let layered =
         LayeredWorldHash::from_layers([1; 32], [2; 32], [3; 32], [4; 32], [5; 32], [6; 32]);
@@ -743,8 +743,8 @@ fn stress_multi_burst_blackout_reconnect_recovers_without_desync() {
         )
     };
 
-    let (hash_a, s0_a, s1_a) = run_reconnect(0xB1AC_007);
-    let (hash_b, s0_b, s1_b) = run_reconnect(0xB1AC_007);
+    let (hash_a, s0_a, s1_a) = run_reconnect(0x0B1A_C007);
+    let (hash_b, s0_b, s1_b) = run_reconnect(0x0B1A_C007);
     assert_eq!(hash_a, hash_b);
     assert_eq!(s0_a, s0_b);
     assert_eq!(s1_a, s1_b);

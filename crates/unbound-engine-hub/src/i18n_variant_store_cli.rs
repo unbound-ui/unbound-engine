@@ -2624,6 +2624,7 @@ fn require_json_i32(obj: &BTreeMap<String, ParsedJson>, key: &str) -> Result<i32
     i32::try_from(v).map_err(|_| format!("JSON field `{key}` value {v} out of i32 range"))
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 enum RonValue {
     Bool(bool),

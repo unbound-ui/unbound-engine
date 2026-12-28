@@ -608,9 +608,8 @@ fn net_bridge_ggpo_rollback_replay_matches_clean_linear_run_bit_for_bit() {
     };
 
     let header = ReplayHeader::new(seed, "0.1.0", "l3-hardening-map", 60, 0, 4);
-    let mut bridge_p0 =
-        RollbackTimeMachineBridge::new(make_cfg(0), header.clone(), timeline_cfg.clone())
-            .expect("p0 bridge");
+    let mut bridge_p0 = RollbackTimeMachineBridge::new(make_cfg(0), header.clone(), timeline_cfg)
+        .expect("p0 bridge");
     let mut bridge_p1 =
         RollbackTimeMachineBridge::new(make_cfg(1), header, timeline_cfg).expect("p1 bridge");
 

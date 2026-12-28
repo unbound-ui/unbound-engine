@@ -39,6 +39,7 @@ pub mod mod_sandbox_attestation;
 pub mod mod_sandbox_attestation_delta_patch;
 pub mod mod_sandbox_quota;
 pub mod mod_sandbox_quota_delta_patch;
+pub mod mod_save_compat_delta_patch;
 pub mod mod_stack;
 pub mod narrative_dialogue_delta_patch;
 pub mod narrative_media_bundle;
@@ -710,6 +711,36 @@ pub use mod_sandbox_quota_delta_patch::{
     diagnose_mod_sandbox_quota_delta, diagnose_mod_sandbox_quota_delta_with_options,
     plan_mod_sandbox_quota_delta, validate_quota_policy_label, verify_mod_sandbox_quota_delta,
     verify_mod_sandbox_quota_delta_with_options,
+};
+pub use mod_save_compat_delta_patch::{
+    MAX_MIGRATION_HANDLER_SYMBOL_LEN, MAX_MIGRATION_HOOK_ID_LEN,
+    MAX_MOD_SAVE_COMPAT_APPROVAL_TOKEN_LEN, MAX_MOD_SAVE_COMPAT_PAYLOAD_BYTES,
+    MAX_SAVE_NAMESPACE_LEN, MIN_MOD_SAVE_COMPAT_APPROVAL_TOKEN_LEN,
+    MOD_SAVE_COMPAT_BPS_DENOMINATOR, MOD_SAVE_COMPAT_CONFLICT_REPORT_DIGEST_DOMAIN,
+    MOD_SAVE_COMPAT_DELTA_SCHEMA_VERSION, MOD_SAVE_COMPAT_DIAGNOSTIC_DIGEST_DOMAIN,
+    MOD_SAVE_COMPAT_ENTRY_DIGEST_DOMAIN, MOD_SAVE_COMPAT_PATCH_DIGEST_DOMAIN,
+    MOD_SAVE_COMPAT_PAYLOAD_DIGEST_DOMAIN, MOD_SAVE_COMPAT_PREFLIGHT_DIGEST_DOMAIN,
+    MOD_SAVE_COMPAT_ROLLBACK_DIGEST_DOMAIN, MOD_SAVE_COMPAT_SCHEMA_VERSION,
+    MOD_SAVE_COMPAT_SNAPSHOT_DIGEST_DOMAIN, MOD_SAVE_COMPAT_VERIFICATION_DIGEST_DOMAIN,
+    MigrationHookRule, MissingModStrategy, ModSaveCompatApplyOptions, ModSaveCompatApplyOutcome,
+    ModSaveCompatApplyStatus, ModSaveCompatBudgetPolicy, ModSaveCompatConflictKind,
+    ModSaveCompatConflictReport, ModSaveCompatDeltaPatch, ModSaveCompatDeltaPatchError,
+    ModSaveCompatDeltaPayload, ModSaveCompatDeltaStats, ModSaveCompatDiagnosticReport,
+    ModSaveCompatIssue, ModSaveCompatIssueCode, ModSaveCompatIssueSeverity,
+    ModSaveCompatPatchConflict, ModSaveCompatPreflightReport, ModSaveCompatPreflightStatus,
+    ModSaveCompatRollbackPlan, ModSaveCompatRuleEntry, ModSaveCompatSnapshot,
+    ModSaveCompatSnapshotBuilder, ModSaveCompatVerificationReport, SaveSchemaVersionRange,
+    apply_mod_save_compat_delta, apply_mod_save_compat_delta_cloned,
+    apply_mod_save_compat_delta_cloned_with_options, apply_mod_save_compat_delta_rollback,
+    apply_mod_save_compat_delta_rollback_cloned,
+    apply_mod_save_compat_delta_rollback_cloned_with_options,
+    apply_mod_save_compat_delta_rollback_with_options, apply_mod_save_compat_delta_with_options,
+    build_mod_save_compat_rollback_plan, detect_mod_save_compat_patch_conflicts,
+    diagnose_mod_save_compat_delta, diagnose_mod_save_compat_delta_with_options,
+    is_valid_approval_token, is_valid_save_namespace, plan_mod_save_compat_delta,
+    plan_mod_save_compat_delta_with_rollback, preflight_mod_save_compat_delta,
+    preflight_mod_save_compat_delta_with_options, verify_mod_save_compat_delta,
+    verify_mod_save_compat_delta_with_options,
 };
 pub use mod_stack::{
     ActiveModRecord, MOD_STACK_FINGERPRINT_DIGEST_DOMAIN, MOD_STACK_FINGERPRINT_SCHEMA_VERSION,

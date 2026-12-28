@@ -3625,6 +3625,7 @@ dependencies = [
 name = "unbound-engine"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "unbound-3d-host",
  "unbound-3d-ui",
  "unbound-app",

@@ -20,6 +20,7 @@ pub mod localization;
 pub mod minimap;
 pub mod mod_capability_policy_view;
 pub mod mod_dependency_lock_view;
+pub mod mod_hot_reload_plan_delta_patch_view;
 pub mod mod_i18n_overlay_delta_patch_view;
 pub mod mod_load_order_delta_patch_view;
 pub mod mod_manager_view;
@@ -325,6 +326,43 @@ pub use mod_dependency_lock_view::{
     format_mod_dependency_lock_view_json_into, format_mod_dependency_lock_view_ron,
     format_mod_dependency_lock_view_ron_into, parse_mod_dependency_lock_view_json_strict,
     parse_mod_dependency_lock_view_ron_strict, parse_semver_triple,
+};
+pub use mod_hot_reload_plan_delta_patch_view::{
+    MOD_HOT_RELOAD_PLAN_APPROVAL_TOKEN_MAX_LEN, MOD_HOT_RELOAD_PLAN_APPROVAL_TOKEN_MIN_LEN,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_BPS_SCALE, MOD_HOT_RELOAD_PLAN_DELTA_PATCH_DEFAULT_PAGE_SIZE,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_DIGEST_HEX_LEN,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_VIEW_SCHEMA_VERSION, ModHotReloadPlanBatchRollbackRehearsal,
+    ModHotReloadPlanBatchSummaryView, ModHotReloadPlanCheckpointPolicyState,
+    ModHotReloadPlanDeltaAnnotation, ModHotReloadPlanDeltaAnnotationInput,
+    ModHotReloadPlanDeltaApprovalPolicy, ModHotReloadPlanDeltaFilter,
+    ModHotReloadPlanDeltaItemInput, ModHotReloadPlanDeltaItemKind, ModHotReloadPlanDeltaItemView,
+    ModHotReloadPlanDeltaOpKind, ModHotReloadPlanDeltaPagination, ModHotReloadPlanDeltaPatchAction,
+    ModHotReloadPlanDeltaPatchBatchInput, ModHotReloadPlanDeltaPatchCodecError,
+    ModHotReloadPlanDeltaPatchDispatchResult, ModHotReloadPlanDeltaPatchError,
+    ModHotReloadPlanDeltaPatchIntent, ModHotReloadPlanDeltaPatchView,
+    ModHotReloadPlanDeltaPatchViewModel, ModHotReloadPlanDeltaSortOrder,
+    ModHotReloadPlanDeltaStrategy, ModHotReloadPlanDiffLine, ModHotReloadPlanDiffLineKind,
+    ModHotReloadPlanGroupSummary, ModHotReloadPlanMountEdgeState,
+    ModHotReloadPlanPendingConfirmation, ModHotReloadPlanPolicyViolationLevel,
+    ModHotReloadPlanReviewDecision, ModHotReloadPlanReviewStatus, ModHotReloadPlanReviewVerdict,
+    ModHotReloadPlanRiskFlag, ModHotReloadPlanRiskKind, ModHotReloadPlanRollbackPreview,
+    ModHotReloadPlanRollbackRehearsalStep, ModHotReloadPlanStagePhase, ModHotReloadPlanStageState,
+    ModHotReloadPlanStatusBadge, ModHotReloadPlanStepKind, ModHotReloadPlanStepState,
+    ModHotReloadPlanViewVersionDiff, compare_mod_hot_reload_plan_delta_patch_views,
+    compute_mod_hot_reload_plan_delta_audit_hash_hex,
+    compute_mod_hot_reload_plan_delta_content_blake3_hex,
+    compute_mod_hot_reload_plan_delta_payload_blake3_hex,
+    compute_mod_hot_reload_plan_delta_view_digest_blake3,
+    format_mod_hot_reload_plan_delta_patch_summary,
+    format_mod_hot_reload_plan_delta_patch_summary_into,
+    format_mod_hot_reload_plan_delta_patch_view_json,
+    format_mod_hot_reload_plan_delta_patch_view_json_into,
+    format_mod_hot_reload_plan_delta_patch_view_ron,
+    format_mod_hot_reload_plan_delta_patch_view_ron_into,
+    is_valid_mod_hot_reload_plan_approval_token, is_valid_mod_hot_reload_plan_digest_hex,
+    parse_mod_hot_reload_plan_delta_patch_view_json_strict,
+    parse_mod_hot_reload_plan_delta_patch_view_ron_strict,
+    rehearse_mod_hot_reload_plan_delta_patch_rollback,
 };
 pub use mod_i18n_overlay_delta_patch_view::{
     MOD_I18N_OVERLAY_DELTA_BATCH_DIGEST_DOMAIN, MOD_I18N_OVERLAY_DELTA_BATCH_TOKEN_DOMAIN,
