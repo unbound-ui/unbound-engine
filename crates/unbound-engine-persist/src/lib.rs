@@ -47,6 +47,7 @@ pub mod narrative_media_bundle_store;
 pub mod narrative_media_delta_patch_store;
 pub mod narrative_quest_delta_patch_store;
 pub mod prefab_guard;
+pub mod prefab_merge;
 pub mod prefab_override;
 pub mod save;
 pub mod save_delta_checkpoint;
@@ -1422,6 +1423,13 @@ pub use narrative_quest_delta_patch_store::{
 pub use prefab_guard::{
     PrefabCycleReport, PrefabDepthPolicy, PrefabDepthViolation, PrefabGraphAnalysis,
     PrefabReferenceEdge, analyze_prefab_library, guard_scene_prefab_instantiation,
+};
+pub use prefab_merge::{
+    DEFAULT_MAX_PREFAB_MERGE_DEPTH, FlattenedPrefabVariant, PrefabConflictKind,
+    PrefabConflictPolicy, PrefabConflictResolution, PrefabDanglingParentDiagnostic,
+    PrefabDepthExceededDiagnostic, PrefabFieldConflict, PrefabHierarchyValidation,
+    PrefabInheritanceCycleDiagnostic, PrefabInheritanceRegistry, PrefabMergeError,
+    PrefabMergeResult, PrefabMergeStats, PrefabSceneInstanceInput, PrefabVariant,
 };
 pub use prefab_override::{
     OverrideOperation, OverrideTargetPath, PrefabOverrideEntry, PrefabOverridePatch,
