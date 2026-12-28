@@ -43,6 +43,7 @@ pub mod narrative_media_delta_patch_view;
 pub mod narrative_media_subtitle_view;
 pub mod narrative_quest_delta_patch_view;
 pub mod nav_bridge;
+pub mod notification_feed_coalescer;
 pub mod projection;
 pub mod prompt_glyph;
 pub mod quest;
@@ -811,6 +812,14 @@ pub use nav_bridge::{
     Spatial2DNavigator, SpatialFocusConfig, SpatialFocusNeighbors, SpatialFocusNode,
     UI_SCROLL_AXIS_SCALE, UiAbstractAction, UiActionFrame, UiFocusNavigationSnapshot, UiNavBridge,
     UiNavBridgeSnapshot, UiScrollAxis, UiSemanticNavEvent,
+};
+pub use notification_feed_coalescer::{
+    CoalesceKey, DEFAULT_FEED_COALESCE_WINDOW_MS, DEFAULT_FEED_DEFAULT_TTL_MS,
+    DEFAULT_FEED_MAX_PENDING, DEFAULT_FEED_MAX_VISIBLE, DEFAULT_FEED_MIN_EMIT_INTERVAL_MS,
+    FeedConfig, FeedSnapshot, IncomingNotification,
+    NOTIFICATION_FEED_COALESCER_PIE_PARTICIPANT_NAME,
+    NOTIFICATION_FEED_COALESCER_STATE_HASH_DOMAIN, NotificationChannel, NotificationFeedCoalescer,
+    NotificationId, NotificationPriority, VisibleNotification,
 };
 pub use projection::{
     BEHIND_CAMERA_W_EPSILON, CanvasScaler, EdgeIndicatorProjectedAnchor, MAX_HIDPI_SCALE,
