@@ -1,9 +1,12 @@
 mod additive_blend_mask_tests;
 mod anim_graph_t1;
 mod anim_graph_t2;
+mod anim_root_motion_step_accumulator;
 mod events_and_curves;
+mod facial_blendshape_channel_mixer;
 mod foot_locking_solver_tests;
 mod hit_reaction_impulse_blender;
+mod ik_hand_placement_reach_governor_tests;
 mod look_at_aim_solver_tests;
 mod motion_matching_tests;
 mod motion_warp_target_aligner_tests;

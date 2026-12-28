@@ -1,9 +1,11 @@
 pub mod additive_blend_mask;
+pub mod anim_root_motion_step_accumulator;
 pub mod blend_tree;
 pub mod clip;
 pub mod curve;
 pub mod error;
 pub mod event_track;
+pub mod facial_blendshape_channel_mixer;
 pub mod foot_locking_solver;
 pub mod gltf_loader;
 #[cfg(feature = "gpu-skinning")]
@@ -14,6 +16,7 @@ pub mod graph_schema;
 pub mod graph_validator;
 pub mod hit_reaction_impulse_blender;
 pub mod ik;
+pub mod ik_hand_placement_reach_governor;
 pub mod inertialize;
 pub mod look_at_aim_solver;
 pub mod mixer;
@@ -41,6 +44,14 @@ pub use additive_blend_mask::{
     align_quat_hemisphere, blake3_layered_pose_hash, canonicalize_hemisphere_quat,
     sanitize_weight_f32, stable_bone_id_from_name, weight_bps_to_f32, weight_f32_to_bps,
 };
+pub use anim_root_motion_step_accumulator::{
+    ANIM_ROOT_MOTION_STEP_ACCUMULATOR_HASH_DOMAIN, AnimRootMotionStepAccumulator,
+    ROOT_MOTION_DEFAULT_MAX_SCALE_BPS, ROOT_MOTION_MICRONS_PER_METER, ROOT_MOTION_SCALE_BPS_ONE,
+    ROOT_MOTION_YAW_FULL_TURN_MDEG, ROOT_MOTION_YAW_HALF_TURN_MDEG, RootMotionChannelControl,
+    RootMotionChannelState, RootMotionEntityId, RootMotionLoopBoundarySample, RootMotionStepConfig,
+    RootMotionStepDelta, RootMotionStepError, RootMotionVec3Um, normalize_root_yaw_mdeg,
+    shortest_root_yaw_delta_mdeg,
+};
 pub use blend_tree::{
     BlendSample1D, BlendSample2D, BlendSampleWeight, BlendSpace1D, BlendTree1D, BlendTree2D,
     blend_clips_weighted, blend_clips_weighted_into,
@@ -57,6 +68,13 @@ pub use error::AnimationError;
 pub use event_track::{
     AnimEventPayload, AnimNotifyPhase, AnimationEvent, AnimationEventTrack, AnimationNotifyState,
     EventTriggerCursor, NotifyEndReason,
+};
+pub use facial_blendshape_channel_mixer::{
+    FACIAL_BLENDSHAPE_MIXER_HASH_DOMAIN, FACIAL_WEIGHT_BPS_SCALE, FacialBlendshapeChannelMixer,
+    FacialChannelDiagnostic, FacialChannelId, FacialChannelSpec, FacialLayerBlendMode,
+    FacialLayerId, FacialLayerKind, FacialLayerSpec, FacialMixStepOutput, FacialMixerConfig,
+    FacialMixerError, FacialMutexGroupDiagnostic, FacialMutexGroupId, FacialMutexGroupSpec,
+    MutexSuppressionPolicy,
 };
 pub use foot_locking_solver::{
     FOOT_LOCKING_HASH_DOMAIN, FOOT_LOCKING_SNAPSHOT_VERSION, FootId, FootLockBlendCurve,
@@ -110,6 +128,12 @@ pub use ik::{
     FabrikSolver, JointAngleLimit, LookAtInput, LookAtSolution, MAX_FABRIK_ITERATIONS_CAP,
     MIN_FABRIK_TOLERANCE, TwoBoneIkInput, TwoBoneIkSolution, solve_fabrik, solve_look_at,
     solve_two_bone_ik,
+};
+pub use ik_hand_placement_reach_governor::{
+    HandPlacementStepOutput, HandPlacementTarget, HandReachClampReason, HandReachConfig,
+    HandReachState, HandReachTickReport, HandSide, IK_HAND_PLACEMENT_HASH_DOMAIN,
+    IK_HAND_WEIGHT_BPS_SCALE, IkHandPlacementError, IkHandPlacementReachGovernor,
+    MAX_ELBOW_ABDUCTION_CAP_MDEG, MillimeterVec3,
 };
 pub use inertialize::{
     InertializeCurve, Inertializer, JointVelocity, apply_axis_angle_offset, blake3_pose_hash,

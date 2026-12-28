@@ -4,6 +4,7 @@ pub mod adaptive_trigger_resistance_curve;
 pub mod aim_assist_magnetism_filter;
 pub mod analog_deadzone_calibrator;
 pub mod camera_orbit_damping_filter;
+pub mod chord_macro_sequence_recognizer;
 pub mod chord_sequence_matcher;
 pub mod combo;
 pub mod conflict_matrix;
@@ -11,6 +12,7 @@ pub mod device;
 pub mod error;
 pub mod frame_injector;
 pub mod gamepad;
+pub mod gesture_radial_swipe_classifier;
 pub mod gesture_recognizer;
 pub mod haptics;
 pub mod haptics_scheduler;
@@ -64,6 +66,12 @@ pub use camera_orbit_damping_filter::{
     CAMERA_ORBIT_MIN_PITCH_LIMIT_MDEG, CameraOrbitConfig, CameraOrbitDampingFilter,
     CameraOrbitError, CameraOrbitSample,
 };
+pub use chord_macro_sequence_recognizer::{
+    BufferedMacroFrame, CHORD_MACRO_SEQUENCE_RECOGNIZER_HASH_DOMAIN, ChordMacroDefinition,
+    ChordMacroError, ChordMacroId, ChordMacroMatch, ChordMacroProgress,
+    ChordMacroSequenceRecognizer, ChordMacroStep, DEFAULT_MACRO_RING_CAPACITY,
+    MAX_MACRO_RING_CAPACITY, MAX_MACRO_STEPS, MacroConsumePolicy, MacroInputFrame,
+};
 pub use chord_sequence_matcher::{
     CHORD_SEQUENCE_MATCHER_HASH_DOMAIN, ChordBinding, ChordEvent, ChordId, ChordKey,
     ChordMatcherError, ChordSequenceMatcher, ChordState, RepeatCadence,
@@ -90,6 +98,12 @@ pub use frame_injector::{
 #[cfg(feature = "gamepad")]
 pub use gamepad::GilrsBackend;
 pub use gamepad::{GamepadBackend, NullGamepadBackend, RumbleHandle, RumbleSpec};
+pub use gesture_radial_swipe_classifier::{
+    GESTURE_RADIAL_SWIPE_CLASSIFIER_HASH_DOMAIN, GestureRadialSwipeClassifier, RadialSectorLayout,
+    RadialSwipeCancelReason, RadialSwipeConfig, RadialSwipeError, RadialSwipeEvent,
+    RadialSwipePhase, RadialSwipeSample, RadialSwipeSector, SWIPE_PERMILLE_SCALE, SwipeChannelId,
+    classify_radial_sector, isqrt_u128,
+};
 pub use gesture_recognizer::{
     DEFAULT_CHORD_WINDOW_TICKS, DEFAULT_DOUBLE_TAP_WINDOW_TICKS, DEFAULT_FLICK_COOLDOWN_TICKS,
     DEFAULT_FLICK_DEADZONE, DEFAULT_FLICK_MIN_MAGNITUDE, DEFAULT_FLICK_MIN_SPEED_PER_TICK,

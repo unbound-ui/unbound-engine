@@ -1,4 +1,5 @@
 pub mod buoyancy_drag;
+pub mod buoyant_pontoon_stability_solver;
 pub mod ccd_batch_query;
 pub mod contact_impulse_router;
 pub mod conveyor_belt_surface_solver;
@@ -6,6 +7,7 @@ pub mod destructible_structural_integrity_graph;
 pub mod determinism;
 pub mod explosion_blast_occlusion_solver;
 pub mod fracture_debris_budget;
+pub mod fracture_impulse_threshold_breaker;
 pub mod grapple_tether_constraint_solver;
 pub mod joints;
 pub mod kcc;
@@ -17,6 +19,7 @@ pub mod projectile_ballistics_stepper;
 pub mod queries;
 pub mod soft_body_chain;
 pub mod spatial_query_solver;
+pub mod spring_damper_suspension_equilibrium;
 pub mod surface_friction_slip_solver;
 pub mod swept;
 pub mod time_machine;
@@ -36,6 +39,16 @@ pub use buoyancy_drag::{
     RATIO_QUANTIZATION_SCALE, SubmersionEvent, SubmersionEventKind, SubmersionState, VolumeShape,
     WindFalloff, WindFieldKind, WindForceField, ZoneBlendMode, digest_step_outputs,
     digest_step_outputs_hex, quantize_force_magnitude, quantize_submersion_ratio,
+};
+pub use buoyant_pontoon_stability_solver::{
+    BUOYANT_PONTOON_STABILITY_SOLVER_HASH_DOMAIN, BuoyantPontoonStabilitySolver,
+    DEFAULT_CAPSIZING_CONFIRM_TICKS, DEFAULT_CAPSIZING_TILT_THRESHOLD_BPS,
+    DEFAULT_CAPSIZING_TORQUE_THRESHOLD_MN_MM, DEFAULT_HULL_WEIGHT_MN,
+    DEFAULT_LISTING_TILT_THRESHOLD_BPS, DEFAULT_LISTING_TORQUE_THRESHOLD_MN_MM,
+    DEFAULT_MAX_PONTOONS, DEFAULT_SUNK_BUOYANCY_RATIO_BPS, DEFAULT_SUNK_CONFIRM_TICKS,
+    DEFAULT_TILT_DAMPING_BPS, DEFAULT_TORQUE_TO_TILT_DIVISOR, PONTOON_BPS_SCALE, PontoonId,
+    PontoonOffsetMm, PontoonSolverError, PontoonSpec, PontoonStabilityConfig,
+    PontoonStabilityState, PontoonStabilityStepReport, PontoonTickForce, WaterSurfaceInput,
 };
 pub use ccd_batch_query::{
     CcdBatchConfig, CcdBatchQueryPipeline, CcdBatchQueryRequest, CcdBatchTickReport,
@@ -79,6 +92,15 @@ pub use fracture_debris_budget::{
     DebrisEntry, DebrisId, DebrisPriority, DebrisSpawnOutcome, DebrisState, DebrisStepReport,
     FRACTURE_DEBRIS_BUDGET_HASH_DOMAIN, FractureDebrisBudget,
 };
+pub use fracture_impulse_threshold_breaker::{
+    ActiveFragment, DEFAULT_CHILD_DAMAGE_CAPACITY_RETENTION_BPS,
+    DEFAULT_CHILD_THRESHOLD_RETENTION_BPS, DEFAULT_DAMAGE_SCALE_BPS, DEFAULT_MAX_ACTIVE_FRAGMENTS,
+    DEFAULT_MAX_EVENT_LOG_LEN, DEFAULT_MAX_FRACTURE_TIER, DEFAULT_MIN_IMPULSE_TO_DAMAGE_BPS,
+    FRACTURE_BPS_SCALE, FRACTURE_IMPULSE_THRESHOLD_BREAKER_HASH_DOMAIN, FracturableBodySpec,
+    FracturableBodyState, FractureBodyId, FractureBreakerConfig, FractureBreakerError,
+    FractureBreakerStats, FractureEvent, FractureEventKind, FractureImpulseThresholdBreaker,
+    FractureStepReport, FractureTriggerReason, FragmentEvictionReason, FragmentId, ImpulseSample,
+};
 pub use grapple_tether_constraint_solver::{
     GRAPPLE_TETHER_CONSTRAINT_SOLVER_HASH_DOMAIN, GrappleTetherConstraintSolver,
     TETHER_PERMILLE_SCALE, TetherBodySample, TetherError, TetherId, TetherSpec, TetherState,
@@ -119,6 +141,14 @@ pub use spatial_query_solver::{
     QueryPrimitive, RayQuery, ShapeSweepQuery, SpatialHit, SpatialHitSorter, SpatialQueryFilter,
     SpatialQueryReport, SweepShape, digest_spatial_hit, digest_spatial_hits,
     digest_spatial_hits_hex,
+};
+pub use spring_damper_suspension_equilibrium::{
+    DEFAULT_EQUILIBRIUM_LOAD_TOLERANCE_MN, DEFAULT_EQUILIBRIUM_VELOCITY_TOLERANCE_MM_S,
+    DEFAULT_MAX_SUSPENSION_CHANNELS, DEFAULT_SUSPENSION_DT_MS, DEFAULT_TARGET_SPRUNG_WEIGHT_MN,
+    SPRING_DAMPER_SUSPENSION_EQUILIBRIUM_HASH_DOMAIN, SUSPENSION_BPS_SCALE, SUSPENSION_MILLI_SCALE,
+    SpringDamperSuspensionEquilibrium, SuspensionChannelId, SuspensionChannelOutput,
+    SuspensionChannelSpec, SuspensionContactState, SuspensionEquilibriumConfig,
+    SuspensionEquilibriumError, SuspensionEquilibriumStepReport, SuspensionStepInput,
 };
 pub use surface_friction_slip_solver::{
     DEFAULT_DYNAMIC_MU_BPS, DEFAULT_GRIP_RECOVERY_RATE_BPS_PER_SEC,

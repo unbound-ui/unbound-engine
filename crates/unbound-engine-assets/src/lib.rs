@@ -1066,3 +1066,30 @@ pub use asset_mount_override_resolver::{
     ASSET_MOUNT_OVERRIDE_RESOLVER_STATE_HASH_DOMAIN, AssetMountOverrideResolver, MountEntryKind,
     MountOverrideError, MountResolverConfig, MountSourceId, MountSourceSpec, ResolvedAssetMount,
 };
+
+pub mod asset_bundle_delta_diff_planner;
+pub use asset_bundle_delta_diff_planner::{
+    ASSET_BUNDLE_DELTA_DIFF_PLANNER_STATE_HASH_DOMAIN, AssetBundleDeltaDiffPlanner,
+    AssetBundleEntry, BundleDeltaError, BundleDeltaPlan, DeltaAction, DeltaBatch,
+};
+
+pub mod asset_streaming_bandwidth_cap_governor;
+pub use asset_streaming_bandwidth_cap_governor::{
+    ASSET_STREAMING_BANDWIDTH_CAP_GOVERNOR_STATE_HASH_DOMAIN, ApprovedAssetGrant,
+    AssetStreamingBandwidthCapGovernor, BANDWIDTH_BPS_DENOMINATOR, BandwidthCapConfig,
+    BandwidthCapError, BandwidthLoadRequest, BandwidthProfile, BandwidthTickReport,
+    BandwidthTierSpec, DEFAULT_EMERGENCY_PRIORITY_THRESHOLD, DEFAULT_MAX_PENDING_REQUESTS,
+    PRIORITY_BACKGROUND, PRIORITY_EMERGENCY, PRIORITY_HIGH, PRIORITY_NORMAL,
+    PendingStreamingRequest,
+};
+
+pub mod asset_hot_reload_dependency_graph_invalidator;
+pub use asset_hot_reload_dependency_graph_invalidator::{
+    ASSET_HOT_RELOAD_DEPENDENCY_GRAPH_INVALIDATOR_STATE_HASH_DOMAIN,
+    ASSET_HOT_RELOAD_DEPENDENCY_GRAPH_PLAN_HASH_DOMAIN, AssetDependencyDegreeStats,
+    AssetHotReloadDependencyGraphInvalidator, DEFAULT_INVALIDATOR_MAX_EDGES,
+    DEFAULT_INVALIDATOR_MAX_HISTORY_ENTRIES, DEFAULT_INVALIDATOR_MAX_NODES, HotReloadAssetRecord,
+    HotReloadGraphStats, HotReloadInvalidationEntry, HotReloadInvalidationHistoryEntry,
+    HotReloadInvalidationPlan, HotReloadInvalidatorConfig, HotReloadInvalidatorError,
+    HotReloadTopologyLayer,
+};

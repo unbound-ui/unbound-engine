@@ -8,6 +8,7 @@ pub mod floating_text;
 pub mod focus_navigation;
 pub mod hud;
 pub mod hud_offscreen_waypoint_projector;
+pub mod hud_status_buff_bar_sorter;
 pub mod i18n;
 pub mod i18n_export;
 pub mod i18n_font_fallback_delta_patch_view;
@@ -22,6 +23,7 @@ pub mod i18n_qa;
 pub mod i18n_reflow_audit;
 pub mod i18n_variant_history_view;
 pub mod input;
+pub mod inventory_grid_tetris_packer;
 pub mod localization;
 pub mod minimap;
 pub mod minimap_ping_router;
@@ -51,6 +53,7 @@ pub mod prompt_glyph;
 pub mod quest;
 pub mod radial_cooldown_sweep_tracker;
 pub mod radial_wheel_controller;
+pub mod radial_wheel_menu_sector_selector;
 pub mod rich_text_bidi;
 pub mod runtime;
 pub mod segmented_health_shield_bar_animator;
@@ -134,6 +137,13 @@ pub use hud_offscreen_waypoint_projector::{
     HUD_OFFSCREEN_WAYPOINT_PROJECTOR_STATE_HASH_DOMAIN, HudOffscreenWaypointProjector,
     OFFSCREEN_DIRECTION_BPS_SCALE, OffscreenProjectorConfig, ProjectedWaypointIndicator,
     ScreenEdge, WaypointId, WaypointScreenSample,
+};
+pub use hud_status_buff_bar_sorter::{
+    DEFAULT_BLINK_HALF_PERIOD_TICKS, DEFAULT_EXPIRING_BLINK_THRESHOLD_TICKS,
+    DEFAULT_MAX_VISIBLE_BUFF_SLOTS, HUD_STATUS_BUFF_BAR_SORTER_PIE_PARTICIPANT_NAME,
+    HUD_STATUS_BUFF_BAR_SORTER_STATE_HASH_DOMAIN, HudStatusBuffBarConfig, HudStatusBuffBarSorter,
+    StatusBuffBarError, StatusBuffBarLayout, StatusBuffCategory, StatusBuffCategoryCounts,
+    StatusBuffEntry, StatusBuffId, VisibleStatusBuffSlot,
 };
 pub use i18n::{
     LocalePreference, default_preferences_path, load_default_locale_preference,
@@ -366,6 +376,11 @@ pub use i18n_variant_history_view::{
     parse_i18n_variant_history_view_ron_strict,
 };
 pub use input::InputMapper;
+pub use inventory_grid_tetris_packer::{
+    GridItemId, GridItemSpec, GridPlacement, INVENTORY_GRID_TETRIS_PACKER_PIE_PARTICIPANT_NAME,
+    INVENTORY_GRID_TETRIS_PACKER_STATE_HASH_DOMAIN, InventoryGridError, InventoryGridTetrisPacker,
+    MAX_INVENTORY_GRID_CELLS,
+};
 pub use localization::{
     FormatIntoOutcome, LOCALE_BUNDLE_SCHEMA_VERSION, LocArg, LocEntry, LocaleBundleDef,
     LocalizationAuditReport, LocalizationAuditSeverity, LocalizationDiagnostic,
@@ -877,6 +892,17 @@ pub use radial_wheel_controller::{
     RadialDisabledSlotPolicy, RadialEvent, RadialInput, RadialSlotId, RadialSlotSpec,
     RadialWheelConfig, RadialWheelController, RadialWheelError, clamp_hysteresis_deg,
     normalize_angle_deg, shortest_angular_distance_deg,
+};
+pub use radial_wheel_menu_sector_selector::{
+    DEFAULT_DEADZONE_ENTER_PERMILLE, DEFAULT_DEADZONE_EXIT_PERMILLE,
+    DEFAULT_SECTOR_HYSTERESIS_MDEG, DEFAULT_START_OFFSET_MDEG, MAX_WHEEL_SECTOR_COUNT,
+    MAX_WHEEL_SUBMENU_DEPTH, MIN_WHEEL_SECTOR_COUNT,
+    RADIAL_WHEEL_SECTOR_SELECTOR_PIE_PARTICIPANT_NAME,
+    RADIAL_WHEEL_SECTOR_SELECTOR_STATE_HASH_DOMAIN, RadialWheelMenuSectorSelector,
+    WHEEL_FULL_CIRCLE_MDEG, WHEEL_HALF_CIRCLE_MDEG, WheelMenuId, WheelQuickBindKey,
+    WheelSectorEvent, WheelSectorId, WheelSectorInput, WheelSectorSelectorConfig,
+    WheelSectorSelectorError, WheelSectorSlot, normalize_wheel_angle_mdeg,
+    radial_sector_atan2_mdeg, resolve_sector_with_hysteresis, shortest_wheel_angle_diff_mdeg,
 };
 pub use rich_text_bidi::{
     DEFAULT_RICH_TEXT_BOLD_EXTRA_UNITS, DEFAULT_RICH_TEXT_HIGHLIGHT_COLOR,

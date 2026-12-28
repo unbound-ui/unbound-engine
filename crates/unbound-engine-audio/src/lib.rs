@@ -1,5 +1,8 @@
 pub mod acoustic_portal;
 pub mod ambient_zone_crossfader;
+pub mod audio_footstep_surface_material_router;
+pub mod audio_lowpass_occlusion_filter_planner;
+pub mod audio_voice_stealing_priority_arbiter;
 pub mod backend;
 pub mod bus;
 pub mod combat_mix_intensity_governor;
@@ -47,6 +50,40 @@ pub use acoustic_portal::{
 pub use ambient_zone_crossfader::{
     AMBIENT_ZONE_CROSSFADER_HASH_DOMAIN, AmbientLayerId, AmbientMixOutput, AmbientZoneCrossfader,
     AmbientZoneId, AmbientZoneSpec, MAX_AMBIENT_GAIN_BPS, ZoneSample,
+};
+pub use audio_footstep_surface_material_router::{
+    AUDIO_FOOTSTEP_SURFACE_MATERIAL_ROUTER_HASH_DOMAIN, AudioFootstepSurfaceMaterialRouter,
+    DEFAULT_FOOTSTEP_MAX_AUDIBLE_DISTANCE_MM, DEFAULT_FOOTSTEP_MAX_GLOBAL_CONCURRENT,
+    DEFAULT_FOOTSTEP_MIN_AUDIBLE_GAIN_BPS, DEFAULT_FOOTSTEP_REF_DISTANCE_MM,
+    DEFAULT_FOOTSTEP_RUN_GAIN_BPS, DEFAULT_FOOTSTEP_RUN_MIN_INTERVAL_MS,
+    DEFAULT_FOOTSTEP_SNEAK_GAIN_BPS, DEFAULT_FOOTSTEP_SNEAK_MAX_SPEED_MM_S,
+    DEFAULT_FOOTSTEP_SNEAK_MIN_INTERVAL_MS, DEFAULT_FOOTSTEP_TRIGGER_LOG_CAPACITY,
+    DEFAULT_FOOTSTEP_VOICE_DURATION_MS, DEFAULT_FOOTSTEP_WALK_GAIN_BPS,
+    DEFAULT_FOOTSTEP_WALK_MAX_SPEED_MM_S, DEFAULT_FOOTSTEP_WALK_MIN_INTERVAL_MS,
+    FOOTSTEP_ROUTER_BPS_SCALE, FootstepEntityId, FootstepRouteDecision, FootstepRouteRequest,
+    FootstepRouterConfig, FootstepRouterError, FootstepRouterStats, FootstepSoundBankId,
+    FootstepSpeedTier, FootstepSpeedTierConfig, FootstepSpeedTierPolicy, FootstepSuppressReason,
+    FootstepSurfaceMaterialId, FootstepSurfaceRule, FootstepTriggerEvent, FootstepVariantId,
+};
+pub use audio_lowpass_occlusion_filter_planner::{
+    AUDIO_LOWPASS_OCCLUSION_FILTER_PLANNER_HASH_DOMAIN, AudioLowpassOcclusionFilterPlanner,
+    DEFAULT_DRY_OCCLUDE_STEP_MDB_PER_TICK, DEFAULT_DRY_RECOVER_STEP_MDB_PER_TICK,
+    DEFAULT_MAX_DRY_ATTENUATION_MDB, DEFAULT_OCCLUDE_STEP_HZ_PER_TICK,
+    DEFAULT_OCCLUDED_MIN_CUTOFF_HZ, DEFAULT_OPEN_CUTOFF_HZ, DEFAULT_RECOVER_STEP_HZ_PER_TICK,
+    MAX_OCCLUSION_CUTOFF_HZ, MIN_OCCLUSION_CUTOFF_HZ, OCCLUSION_BPS_SCALE, OcclusionBarrierLayer,
+    OcclusionEmitterId, OcclusionFilterConfig, OcclusionFilterError, OcclusionFilterOutput,
+    OcclusionFilterTarget, OcclusionMaterialId, OcclusionMaterialProfile,
+};
+pub use audio_voice_stealing_priority_arbiter::{
+    AUDIO_VOICE_STEALING_PRIORITY_ARBITER_HASH_DOMAIN, ActiveStealableVoice,
+    AudioVoiceStealingPriorityArbiter, DEFAULT_AGE_PENALTY_PER_TICK,
+    DEFAULT_DISTANCE_PENALTY_PER_METER, DEFAULT_FADE_OUT_GRACE_TICKS,
+    DEFAULT_MAX_AGE_PENALTY_TICKS, DEFAULT_MAX_AUDIBLE_DISTANCE_MM, DEFAULT_MAX_DISTANCE_PENALTY,
+    DEFAULT_MAX_FADING_VOICES, DEFAULT_MAX_PHYSICAL_VOICES, DEFAULT_PRIORITY_WEIGHT,
+    DEFAULT_STEAL_EVENT_LOG_CAPACITY, FadingStealVoice, VOICE_STEAL_FADE_GAIN_BPS_SCALE,
+    VoiceStealArbiterConfig, VoiceStealArbiterError, VoiceStealArbiterStats, VoiceStealCueId,
+    VoiceStealDecision, VoiceStealEvent, VoiceStealId, VoiceStealRejectReason, VoiceStealRequest,
+    VoiceStealTickSummary,
 };
 pub use backend::{AudioBackendKind, AudioError};
 pub use bus::{

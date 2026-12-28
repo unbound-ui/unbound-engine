@@ -1,5 +1,8 @@
 mod acoustic_portal;
 mod ambient_zone_crossfader;
+mod audio_footstep_surface_material_router;
+mod audio_lowpass_occlusion_filter_planner_tests;
+mod audio_voice_stealing_priority_arbiter_tests;
 mod combat_mix_intensity_governor_tests;
 mod dialogue_priority_queue;
 mod doppler_emitter;

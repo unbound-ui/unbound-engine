@@ -53,10 +53,13 @@ pub mod prefab_override;
 pub mod save;
 pub mod save_atomic_staging_ledger;
 pub mod save_branch_lineage_tracker;
+pub mod save_chunk_compression_budget_planner;
 pub mod save_compression_ledger;
 pub mod save_delta_checkpoint;
 pub mod save_integrity_repair;
+pub mod save_migration_dryrun_validator;
 pub mod save_schema_migration;
+pub mod save_slot_corruption_quarantine_vault;
 pub mod save_slot_quarantine_ledger;
 pub mod save_storage_quota_eviction_planner;
 pub mod save_telemetry_ring_journal;
@@ -1465,6 +1468,16 @@ pub use save_branch_lineage_tracker::{
     LineageError, LineagePruneReport, SAVE_BRANCH_LINEAGE_TRACKER_STATE_DOMAIN, SaveBranchId,
     SaveBranchLineageTracker, SaveLineageNode, SaveNodeId,
 };
+pub use save_chunk_compression_budget_planner::{
+    COMPRESSION_RATIO_BPS_DENOMINATOR, ChunkCompressionPriority, CompletedChunkRecord,
+    CompressionBudgetConfig, CompressionBudgetPlannerError, CompressionCompletionReceipt,
+    CompressionPlannerStats, DEFAULT_FRAME_BYTE_BUDGET, DEFAULT_FRAME_TIME_BUDGET_US,
+    DEFAULT_MAX_CHUNKS_PER_FRAME, DEFAULT_MAX_RECEIPT_HISTORY, DEFAULT_STARVATION_WAIT_THRESHOLD,
+    DirtyChunkRequest, FrameCompressionBatch, PendingChunkEntry,
+    SAVE_CHUNK_COMPRESSION_BUDGET_PLANNER_STATE_DOMAIN, SaveChunkCompressionBudgetPlanner,
+    ScheduledChunkTask, SubmitChunkOutcome, compute_compression_ratio_bps,
+    compute_compression_savings_bps,
+};
 pub use save_compression_ledger::{
     ChunkDigest, CompressedChunkRecord, CompressionCodec, CompressionLedgerConfig,
     CompressionLedgerError, CompressionLedgerStats, DEFAULT_COMPRESSION_CHUNK_SIZE,
@@ -1491,6 +1504,11 @@ pub use save_integrity_repair::{
     SaveIntegrityRepairError, SaveRecoveryOutcome, SaveRecoveryReport, SaveRecoveryStatus,
     SaveRepairCode, SaveRepairPolicy, validate_repair_slot_name,
 };
+pub use save_migration_dryrun_validator::{
+    DryrunAuditReport, DryrunBlockReason, DryrunPolicy, DryrunStepSummary, DryrunValidatorError,
+    DryrunVerdict, MigrationFieldChange, MigrationFieldChangeKind, MigrationStepSpec,
+    RollbackRiskLevel, SAVE_MIGRATION_DRYRUN_VALIDATOR_STATE_DOMAIN, SaveMigrationDryrunValidator,
+};
 pub use save_schema_migration::{
     ATOMIC_UPGRADE_BACKUP_SUFFIX, ATOMIC_UPGRADE_STAGE_SUFFIX, AtomicUpgradeReport,
     AtomicUpgradeVerifier, CompatibilityReport, DualRunMigrationProof, PieWriteCheckReport,
@@ -1500,6 +1518,13 @@ pub use save_schema_migration::{
     SchemaSpec, UnknownFieldPolicy, UpgradeFaultPoint, UpgradePhase, apply_compatibility_policy,
     check_pie_write_compatibility, deserialize_schema_document, migrate_document_with_policy,
     serialize_canonical_lf, verify_canonical_lf, verify_dual_run_migration_determinism,
+};
+pub use save_slot_corruption_quarantine_vault::{
+    DEFAULT_VAULT_HEALTHY_RING_CAPACITY, DEFAULT_VAULT_MAX_PAYLOAD_BYTES,
+    DEFAULT_VAULT_QUARANTINE_CAPACITY, HealthyGenerationCopy, QuarantineVaultConfig,
+    QuarantineVaultError, QuarantinedSnapshot, SAVE_SLOT_CORRUPTION_QUARANTINE_VAULT_STATE_DOMAIN,
+    SaveSlotCorruptionQuarantineVault, VaultCommitOutcome, VaultCorruptionKind,
+    VaultSlotDiagnostics, VaultSlotHealth, VaultSummaryDiagnostics, compute_vault_payload_digest,
 };
 pub use save_slot_quarantine_ledger::{
     BackupCandidate, BackupGenId, CorruptionReason, QuarantineConfig, QuarantineRecord,
