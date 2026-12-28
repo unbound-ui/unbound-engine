@@ -43,6 +43,7 @@ mod scene_edit_and_asset_browser;
 mod scene_hierarchy_diff;
 mod timeline_compression_and_export;
 mod value_bridge;
+mod watchpoint_debugger;
 
 use unbound_engine_assets::{ComponentRegistry, SerializedFieldValue};
 use unbound_engine_core::{
