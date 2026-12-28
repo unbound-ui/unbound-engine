@@ -1053,3 +1053,10 @@ pub use asset_refcount_pin_ledger::{
     ASSET_REFCOUNT_PIN_LEDGER_STATE_HASH_DOMAIN, AssetRefSummary, AssetRefcountPinLedger,
     PinLeaseId, PinLeaseRecord, PinScopeId, RefCountKind, RefLedgerError,
 };
+
+pub mod asset_shader_variant_warmup_planner;
+pub use asset_shader_variant_warmup_planner::{
+    ASSET_SHADER_VARIANT_WARMUP_PLANNER_STATE_HASH_DOMAIN, AssetShaderVariantWarmupPlanner,
+    ShaderVariantKey, ShaderVariantSpec, VariantWarmupState, WarmupFramePlan, WarmupPlanError,
+    WarmupTier,
+};
