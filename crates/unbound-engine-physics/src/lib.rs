@@ -6,6 +6,7 @@ pub mod layers;
 pub mod materials;
 pub mod plugin;
 pub mod queries;
+pub mod spatial_query_solver;
 pub mod swept;
 pub mod time_machine;
 pub mod types;
@@ -33,6 +34,12 @@ pub use layers::{CollisionLayer, TriggerEvent, TriggerPhase, TriggerVolumeTracke
 pub use materials::{CombineRule, PhysicsMaterial, PhysicsMaterialId, PhysicsMaterialTable};
 pub use plugin::{DEFAULT_PHYSICS_EVENT_CAPACITY, PhysicsPlugin, physics_fixed_step};
 pub use queries::{LineOfSightResult, SpatialQueryHelper};
+pub use spatial_query_solver::{
+    CollisionFilterMask, CollisionMask, DeterministicQuerySolver, FilterMatchMode, QueryCollider,
+    QueryPrimitive, RayQuery, ShapeSweepQuery, SpatialHit, SpatialHitSorter, SpatialQueryFilter,
+    SpatialQueryReport, SweepShape, digest_spatial_hit, digest_spatial_hits,
+    digest_spatial_hits_hex,
+};
 pub use time_machine::PhysicsTimeMachineRuntime;
 pub use types::{
     ActiveContact, ActiveSensorOverlap, BatchCapsuleSweepQuery, BatchRaycastQuery,
