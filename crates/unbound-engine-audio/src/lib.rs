@@ -32,8 +32,11 @@ pub use command::{
     evaluate_multi_listener_spatial_gain, evaluate_spatial_gain,
 };
 pub use dsp::{
-    DEFAULT_DSP_SAMPLE_RATE_HZ, DEFAULT_SOFT_LIMITER_CEILING, DEFAULT_SOFT_LIMITER_THRESHOLD,
-    MAX_DSP_SAMPLE_RATE_HZ, MIN_DSP_SAMPLE_RATE_HZ, OnePoleLowPass, SoftLimiter,
+    BiquadCoefficients, BiquadFilter, BiquadKind, DEFAULT_BIQUAD_CUTOFF_HZ, DEFAULT_BIQUAD_Q,
+    DEFAULT_DSP_CHAIN_CAPACITY, DEFAULT_DSP_SAMPLE_RATE_HZ, DEFAULT_SOFT_LIMITER_CEILING,
+    DEFAULT_SOFT_LIMITER_THRESHOLD, DspChain, DspStage, MAX_BIQUAD_GAIN_DB, MAX_BIQUAD_Q,
+    MAX_DSP_CHAIN_GAIN, MAX_DSP_SAMPLE_RATE_HZ, MIN_BIQUAD_CUTOFF_HZ, MIN_BIQUAD_GAIN_DB,
+    MIN_BIQUAD_Q, MIN_DSP_SAMPLE_RATE_HZ, OnePoleLowPass, SoftLimiter,
 };
 pub use ducking::{
     BusDuckingBusState, BusDuckingController, BusDuckingEnvelopeState, BusDuckingPreset,
