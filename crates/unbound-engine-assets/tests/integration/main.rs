@@ -37,6 +37,7 @@ mod mod_hot_reload_plan_delta_patch;
 mod mod_manifest_lockfile_delta_patch;
 mod mod_overlay_diff_delta_patch;
 mod mod_quarantine_delta_patch;
+mod mod_save_compat_delta_patch;
 mod narrative_quest_delta_patch;
 mod patch_bundle_and_closure;
 mod r4_env_assets;
