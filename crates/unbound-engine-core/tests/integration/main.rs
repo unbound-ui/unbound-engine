@@ -4,6 +4,7 @@ mod e3_gameplay_primitives;
 mod e3_scene_stack;
 mod e5_profiler_flamegraph;
 mod ecs_determinism_stress;
+mod schedule_conditions_tests;
 mod time_machine;
 mod w4_core_stress;
 mod w5_command_buffer_and_hierarchy;
