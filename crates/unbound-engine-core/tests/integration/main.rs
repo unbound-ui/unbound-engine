@@ -10,6 +10,7 @@ mod e5_profiler_flamegraph;
 mod ecs_determinism_stress;
 mod faction_reputation_ledger_tests;
 mod loot_table_pity_roller;
+mod quest_objective_dag_tracker_tests;
 mod resource_pool_regen_ledger;
 mod schedule_conditions_tests;
 mod spatial_event_bus;

@@ -26,6 +26,7 @@ pub mod parallel;
 pub mod perf;
 pub mod pie;
 pub mod profiler;
+pub mod quest_objective_dag_tracker;
 pub mod resource_pool_regen_ledger;
 pub mod resources;
 pub mod rng;
@@ -154,6 +155,10 @@ pub use profiler::{
     NoopSpanGuard, NoopTelemetrySink, ProfilerDiagnostics, SpanCategory, SpanRecord, SpanToken,
     SpikeDetectionConfig, SpikeFrame, SpikeReason, TelemetryClock, detect_spike_frames,
     stage_from_id, stage_to_id,
+};
+pub use quest_objective_dag_tracker::{
+    ObjectiveId, ObjectiveProgress, ObjectiveSpec, ObjectiveState, PrerequisiteGate,
+    QUEST_OBJECTIVE_DAG_TRACKER_HASH_DOMAIN, QuestDagError, QuestObjectiveDagTracker,
 };
 pub use resource_pool_regen_ledger::{
     AdvanceReport, MILLI_PER_UNIT, PoolMutationFailure, PoolMutationOutcome,
