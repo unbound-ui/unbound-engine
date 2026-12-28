@@ -9,6 +9,7 @@ pub mod explosion_blast_occlusion_solver;
 pub mod fracture_debris_budget;
 pub mod fracture_impulse_threshold_breaker;
 pub mod grapple_tether_constraint_solver;
+pub mod hinge_door_latch_torque_solver;
 pub mod joints;
 pub mod kcc;
 pub mod kcc_locomotion;
@@ -106,6 +107,19 @@ pub use grapple_tether_constraint_solver::{
     GRAPPLE_TETHER_CONSTRAINT_SOLVER_HASH_DOMAIN, GrappleTetherConstraintSolver,
     TETHER_PERMILLE_SCALE, TetherBodySample, TetherError, TetherId, TetherSpec, TetherState,
     TetherStepOutput,
+};
+pub use hinge_door_latch_torque_solver::{
+    DEFAULT_DAMPING_U_NM_PER_MRAD_TICK, DEFAULT_HINGE_DOOR_MAX_EVENT_LOG_LEN,
+    DEFAULT_INERTIA_U_NM_PER_MRAD_TICK2, DEFAULT_LATCH_MAX_ANGLE_MRAD,
+    DEFAULT_LATCH_MAX_ENGAGE_SPEED_MRAD_PER_TICK, DEFAULT_LATCH_MIN_ANGLE_MRAD,
+    DEFAULT_MAX_ANGULAR_SPEED_MRAD_PER_TICK, DEFAULT_MAX_DOORS, DEFAULT_MAX_OPEN_ANGLE_MRAD,
+    DEFAULT_OBSTRUCTION_REVERSE_TORQUE_THRESHOLD_U_NM, DEFAULT_REBOUND_RESTITUTION_BPS,
+    DEFAULT_SAFE_REBOUND_MIN_SPEED_MRAD_PER_TICK, DEFAULT_SPRING_STIFFNESS_U_NM_PER_MRAD,
+    DEFAULT_UNLOCK_TORQUE_THRESHOLD_U_NM, DoorLatchState, DoorObstructionInput, DoorStepOutcome,
+    DoorTickInput, HINGE_DOOR_BPS_SCALE, HINGE_DOOR_LATCH_TORQUE_SOLVER_HASH_DOMAIN,
+    HingeDoorEvent, HingeDoorEventKind, HingeDoorId, HingeDoorLatchTorqueSolver,
+    HingeDoorSolverConfig, HingeDoorSolverError, HingeDoorSpec, HingeDoorState, HingeDoorStepInput,
+    HingeDoorStepReport,
 };
 pub use joints::{
     BreakableConfig, JointBreakReason, JointBrokenEvent, JointConfig, JointConstraint,
