@@ -2,6 +2,7 @@ pub mod acoustic_portal;
 pub mod ambient_zone_crossfader;
 pub mod backend;
 pub mod bus;
+pub mod combat_mix_intensity_governor;
 pub mod command;
 pub mod dialogue_priority_queue;
 pub mod doppler_emitter;
@@ -51,6 +52,13 @@ pub use bus::{
     AudioBus, AudioBusPolicy, DEFAULT_MAX_COOLDOWN_MS, DEFAULT_MAX_FADE_OUT_MS,
     DEFAULT_MIN_COOLDOWN_MS, DEFAULT_MIN_FADE_OUT_MS, HARD_LIMITER_CEILING_DBFS,
     HARD_LIMITER_CEILING_LINEAR, MasterDynamicsConfig, MasterDynamicsProcessor, linear_gain_to_db,
+};
+pub use combat_mix_intensity_governor::{
+    COMBAT_MIX_INTENSITY_GOVERNOR_HASH_DOMAIN, CombatMixError, CombatMixGovernorConfig,
+    CombatMixIntensityGovernor, CombatMixOutput, CombatMixTier, DEFAULT_ALERT_THRESHOLD_BPS,
+    DEFAULT_ATTACK_BPS_PER_SEC, DEFAULT_CLIMAX_THRESHOLD_BPS, DEFAULT_HOLD_PEAK_MS,
+    DEFAULT_RAW_DECAY_BPS_PER_SEC, DEFAULT_RELEASE_BPS_PER_SEC, DEFAULT_SKIRMISH_THRESHOLD_BPS,
+    DEFAULT_TIER_HYSTERESIS_BPS, MAX_INTENSITY_BPS, MixBusRole,
 };
 pub use command::{
     AttenuationCurve, AudioCommand, AudioCommandEvent, AudioFormat, AudioListenerState,
