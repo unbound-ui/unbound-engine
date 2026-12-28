@@ -205,6 +205,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModSandboxAuditStoreVerifyFailed { report, .. }
         | HubError::ModSandboxAuditStoreAuditViolation { report, .. }
         | HubError::ModSandboxAuditStoreIoOrFormatError { report, .. }
+        | HubError::ReplayProfileMalformed { report, .. }
+        | HubError::ReplayProfileIoError { report, .. }
+        | HubError::ReplayProfileAnomaly { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
