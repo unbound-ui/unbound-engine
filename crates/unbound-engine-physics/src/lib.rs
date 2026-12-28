@@ -1,3 +1,4 @@
+pub mod buoyancy_drag;
 pub mod ccd_batch_query;
 pub mod contact_impulse_router;
 pub mod determinism;
@@ -15,6 +16,17 @@ pub mod trigger_volume;
 pub mod types;
 pub mod world;
 
+pub use buoyancy_drag::{
+    BodyEnvironmentForce, DEFAULT_AIR_DENSITY, DEFAULT_FULL_SUBMERSION_THRESHOLD,
+    DEFAULT_GRAVITY_Y, DEFAULT_WATER_DENSITY, EnvironmentBodyId, EnvironmentBodySample,
+    EnvironmentForceConfig, EnvironmentForceSolver, EnvironmentForceStepReport, EnvironmentZoneId,
+    FORCE_QUANTIZATION_SCALE, FluidVolume, MAX_ANGULAR_SPEED, MAX_BODY_SPEED, MAX_BODY_VOLUME,
+    MAX_BUOYANCY_SCALE, MAX_CROSS_SECTIONAL_AREA, MAX_DAMPING_COEFF, MAX_FLUID_DENSITY,
+    MAX_NET_FORCE, MAX_NET_TORQUE, MAX_WIND_STRENGTH, MIN_SUBMERSION_ENTER_THRESHOLD,
+    RATIO_QUANTIZATION_SCALE, SubmersionEvent, SubmersionEventKind, SubmersionState, VolumeShape,
+    WindFalloff, WindFieldKind, WindForceField, ZoneBlendMode, digest_step_outputs,
+    digest_step_outputs_hex, quantize_force_magnitude, quantize_submersion_ratio,
+};
 pub use ccd_batch_query::{
     CcdBatchConfig, CcdBatchQueryPipeline, CcdBatchQueryRequest, CcdBatchTickReport,
     CcdColliderRecord, CcdColliderShape, CcdHitMode, CcdQueryError, CcdQueryFilter, CcdQueryKind,
