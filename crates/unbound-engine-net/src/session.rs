@@ -1,13 +1,663 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use unbound_engine_core::{LayeredWorldHash, WorldHashDiagnostic};
+use unbound_engine_core::{Blake3Hasher, LayeredWorldHash, WorldHashDiagnostic};
 
 use crate::protocol::{
     ChecksumHeartbeat, InputAckEntry, LayeredChecksumExchange, NetPacket, RedundantInputPacket,
 };
 use crate::snapshot_ring::{InputPredictor, RepeatLastConfirmedPredictor};
 use crate::transport::NetTransport;
-use crate::types::{FrameInputSet, NetError, NetInputBytes, PlayerHandle, RollbackConfig};
+use crate::types::{
+    FrameInputSet, NetError, NetInputBytes, PPM_SCALE, PlayerHandle, RollbackConfig,
+};
+
+pub const DEFAULT_TIME_SYNC_WINDOW_SIZE: usize = 16;
+pub const MIN_TIME_SYNC_WINDOW_SIZE: usize = 3;
+pub const MAX_TIME_SYNC_WINDOW_SIZE: usize = 128;
+pub const DEFAULT_TIME_SYNC_TICK_DURATION_US: u64 = 16_667;
+pub const MAX_TIME_SYNC_DRIFT_PPM: i32 = 50_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeSyncConfig {
+    pub tick_duration_us: u64,
+    pub window_size: usize,
+    pub min_samples_for_lock: usize,
+    pub rtt_alpha_ppm: u32,
+    pub jitter_alpha_ppm: u32,
+    pub offset_alpha_ppm: u32,
+    pub outlier_jitter_multiplier: u32,
+    pub outlier_min_margin_us: u64,
+    pub max_consecutive_outliers: u16,
+    pub max_drift_ppm: i32,
+    pub hold_frame_threshold_us: u64,
+}
+
+impl TimeSyncConfig {
+    #[must_use]
+    pub const fn default_60hz() -> Self {
+        Self {
+            tick_duration_us: DEFAULT_TIME_SYNC_TICK_DURATION_US,
+            window_size: DEFAULT_TIME_SYNC_WINDOW_SIZE,
+            min_samples_for_lock: 4,
+            rtt_alpha_ppm: 125_000,
+            jitter_alpha_ppm: 62_500,
+            offset_alpha_ppm: 125_000,
+            outlier_jitter_multiplier: 4,
+            outlier_min_margin_us: 20_000,
+            max_consecutive_outliers: 5,
+            max_drift_ppm: 10_000,
+            hold_frame_threshold_us: DEFAULT_TIME_SYNC_TICK_DURATION_US / 2,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), NetError> {
+        if self.tick_duration_us == 0 {
+            return Err(NetError::InvalidConfig {
+                field: "tick_duration_us",
+                reason: "must be >= 1".to_string(),
+            });
+        }
+        if !(MIN_TIME_SYNC_WINDOW_SIZE..=MAX_TIME_SYNC_WINDOW_SIZE).contains(&self.window_size) {
+            return Err(NetError::InvalidConfig {
+                field: "window_size",
+                reason: format!(
+                    "must be in {MIN_TIME_SYNC_WINDOW_SIZE}..={MAX_TIME_SYNC_WINDOW_SIZE}, got {}",
+                    self.window_size
+                ),
+            });
+        }
+        if !(1..=self.window_size).contains(&self.min_samples_for_lock) {
+            return Err(NetError::InvalidConfig {
+                field: "min_samples_for_lock",
+                reason: format!(
+                    "must be in 1..={}, got {}",
+                    self.window_size, self.min_samples_for_lock
+                ),
+            });
+        }
+        if !(1..=PPM_SCALE).contains(&self.rtt_alpha_ppm) {
+            return Err(NetError::InvalidConfig {
+                field: "rtt_alpha_ppm",
+                reason: format!("must be in 1..={PPM_SCALE}, got {}", self.rtt_alpha_ppm),
+            });
+        }
+        if !(1..=PPM_SCALE).contains(&self.jitter_alpha_ppm) {
+            return Err(NetError::InvalidConfig {
+                field: "jitter_alpha_ppm",
+                reason: format!("must be in 1..={PPM_SCALE}, got {}", self.jitter_alpha_ppm),
+            });
+        }
+        if !(1..=PPM_SCALE).contains(&self.offset_alpha_ppm) {
+            return Err(NetError::InvalidConfig {
+                field: "offset_alpha_ppm",
+                reason: format!("must be in 1..={PPM_SCALE}, got {}", self.offset_alpha_ppm),
+            });
+        }
+        if self.outlier_jitter_multiplier == 0 {
+            return Err(NetError::InvalidConfig {
+                field: "outlier_jitter_multiplier",
+                reason: "must be >= 1".to_string(),
+            });
+        }
+        if self.max_consecutive_outliers == 0 {
+            return Err(NetError::InvalidConfig {
+                field: "max_consecutive_outliers",
+                reason: "must be >= 1".to_string(),
+            });
+        }
+        if !(0..=MAX_TIME_SYNC_DRIFT_PPM).contains(&self.max_drift_ppm) {
+            return Err(NetError::InvalidConfig {
+                field: "max_drift_ppm",
+                reason: format!(
+                    "must be in 0..={MAX_TIME_SYNC_DRIFT_PPM}, got {}",
+                    self.max_drift_ppm
+                ),
+            });
+        }
+        if self.hold_frame_threshold_us == 0 {
+            return Err(NetError::InvalidConfig {
+                field: "hold_frame_threshold_us",
+                reason: "must be >= 1".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Default for TimeSyncConfig {
+    fn default() -> Self {
+        Self::default_60hz()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeSyncSample {
+    pub local_send_us: u64,
+    pub remote_recv_us: u64,
+    pub remote_send_us: u64,
+    pub local_recv_us: u64,
+}
+
+impl TimeSyncSample {
+    #[must_use]
+    pub const fn new(
+        local_send_us: u64,
+        remote_recv_us: u64,
+        remote_send_us: u64,
+        local_recv_us: u64,
+    ) -> Self {
+        Self {
+            local_send_us,
+            remote_recv_us,
+            remote_send_us,
+            local_recv_us,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_ping_pong(
+        local_send_us: u64,
+        remote_time_us: u64,
+        local_recv_us: u64,
+    ) -> Self {
+        Self {
+            local_send_us,
+            remote_recv_us: remote_time_us,
+            remote_send_us: remote_time_us,
+            local_recv_us,
+        }
+    }
+
+    #[must_use]
+    pub fn raw_rtt_us(&self) -> Option<u64> {
+        let local_elapsed = self.local_recv_us.checked_sub(self.local_send_us)?;
+        let remote_processing = self.remote_send_us.checked_sub(self.remote_recv_us)?;
+        local_elapsed.checked_sub(remote_processing)
+    }
+
+    #[must_use]
+    pub fn raw_offset_us(&self) -> Option<i64> {
+        self.raw_rtt_us()?;
+        let t1 = i128::from(self.local_send_us);
+        let t2 = i128::from(self.remote_recv_us);
+        let t3 = i128::from(self.remote_send_us);
+        let t4 = i128::from(self.local_recv_us);
+        let doubled_offset = (t2 - t1) + (t3 - t4);
+        let offset = rounded_div_i128(doubled_offset, 2);
+        i64::try_from(offset).ok()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeSyncSampleVerdict {
+    Accepted { rtt_us: u64, offset_us: i64 },
+    AcceptedResync { rtt_us: u64, offset_us: i64 },
+    RejectedInvalidTimestamps,
+    RejectedOutOfOrder,
+    RejectedOutlier { rtt_us: u64, threshold_us: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimeSyncHint {
+    #[default]
+    Steady,
+    HoldOneFrame,
+    CatchUpOneFrame,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TimeSyncSnapshot {
+    pub is_synchronized: bool,
+    pub accepted_samples: u64,
+    pub rejected_outliers: u64,
+    pub rejected_invalid: u64,
+    pub rejected_out_of_order: u64,
+    pub resync_count: u64,
+    pub last_rtt_us: u64,
+    pub min_rtt_us: u64,
+    pub median_rtt_us: u64,
+    pub smoothed_rtt_us: u64,
+    pub jitter_us: u64,
+    pub clock_offset_us: i64,
+    pub drift_ppm: i32,
+    pub anchor_local_us: u64,
+    pub recommended_tick_offset: i64,
+    pub hint: TimeSyncHint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AcceptedTimeSyncSample {
+    local_recv_us: u64,
+    rtt_us: u64,
+    offset_us: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimeSyncEstimator {
+    config: TimeSyncConfig,
+    window: VecDeque<AcceptedTimeSyncSample>,
+    accepted_samples: u64,
+    rejected_outliers: u64,
+    rejected_invalid: u64,
+    rejected_out_of_order: u64,
+    resync_count: u64,
+    consecutive_outliers: u16,
+    last_accepted_local_us: Option<u64>,
+    last_rtt_us: u64,
+    smoothed_rtt_us: u64,
+    jitter_us: u64,
+    clock_offset_us: i64,
+    drift_ppm: i32,
+    anchor_local_us: u64,
+}
+
+impl TimeSyncEstimator {
+    pub fn new(config: TimeSyncConfig) -> Result<Self, NetError> {
+        config.validate()?;
+        Ok(Self {
+            config,
+            window: VecDeque::with_capacity(config.window_size),
+            accepted_samples: 0,
+            rejected_outliers: 0,
+            rejected_invalid: 0,
+            rejected_out_of_order: 0,
+            resync_count: 0,
+            consecutive_outliers: 0,
+            last_accepted_local_us: None,
+            last_rtt_us: 0,
+            smoothed_rtt_us: 0,
+            jitter_us: 0,
+            clock_offset_us: 0,
+            drift_ppm: 0,
+            anchor_local_us: 0,
+        })
+    }
+
+    #[must_use]
+    pub const fn config(&self) -> &TimeSyncConfig {
+        &self.config
+    }
+
+    #[must_use]
+    pub fn is_synchronized(&self) -> bool {
+        self.window.len() >= self.config.min_samples_for_lock
+    }
+
+    #[must_use]
+    pub const fn accepted_samples(&self) -> u64 {
+        self.accepted_samples
+    }
+
+    #[must_use]
+    pub const fn smoothed_rtt_us(&self) -> u64 {
+        self.smoothed_rtt_us
+    }
+
+    #[must_use]
+    pub const fn jitter_us(&self) -> u64 {
+        self.jitter_us
+    }
+
+    #[must_use]
+    pub const fn clock_offset_us(&self) -> i64 {
+        self.clock_offset_us
+    }
+
+    #[must_use]
+    pub const fn drift_ppm(&self) -> i32 {
+        self.drift_ppm
+    }
+
+    pub fn reset(&mut self) {
+        self.window.clear();
+        self.accepted_samples = 0;
+        self.rejected_outliers = 0;
+        self.rejected_invalid = 0;
+        self.rejected_out_of_order = 0;
+        self.resync_count = 0;
+        self.consecutive_outliers = 0;
+        self.last_accepted_local_us = None;
+        self.last_rtt_us = 0;
+        self.smoothed_rtt_us = 0;
+        self.jitter_us = 0;
+        self.clock_offset_us = 0;
+        self.drift_ppm = 0;
+        self.anchor_local_us = 0;
+    }
+
+    pub fn record_sample(&mut self, sample: TimeSyncSample) -> TimeSyncSampleVerdict {
+        let (Some(rtt_us), Some(offset_us)) = (sample.raw_rtt_us(), sample.raw_offset_us()) else {
+            self.rejected_invalid = self.rejected_invalid.saturating_add(1);
+            return TimeSyncSampleVerdict::RejectedInvalidTimestamps;
+        };
+
+        if let Some(last_local_us) = self.last_accepted_local_us
+            && sample.local_recv_us < last_local_us
+        {
+            self.rejected_out_of_order = self.rejected_out_of_order.saturating_add(1);
+            return TimeSyncSampleVerdict::RejectedOutOfOrder;
+        }
+
+        if self.is_synchronized() {
+            let threshold_us = self.outlier_rtt_threshold_us();
+            if rtt_us > threshold_us {
+                self.consecutive_outliers = self.consecutive_outliers.saturating_add(1);
+                if self.consecutive_outliers <= self.config.max_consecutive_outliers {
+                    self.rejected_outliers = self.rejected_outliers.saturating_add(1);
+                    return TimeSyncSampleVerdict::RejectedOutlier {
+                        rtt_us,
+                        threshold_us,
+                    };
+                }
+                self.apply_resync(sample.local_recv_us, rtt_us, offset_us);
+                return TimeSyncSampleVerdict::AcceptedResync { rtt_us, offset_us };
+            }
+        }
+
+        self.consecutive_outliers = 0;
+        self.apply_accepted_sample(sample.local_recv_us, rtt_us, offset_us);
+        TimeSyncSampleVerdict::Accepted { rtt_us, offset_us }
+    }
+
+    #[must_use]
+    pub fn predict_offset_us_at(&self, local_time_us: u64) -> i64 {
+        if self.accepted_samples == 0 {
+            return 0;
+        }
+        let dt_us = i128::from(local_time_us) - i128::from(self.anchor_local_us);
+        let drift_delta = rounded_div_i128(
+            dt_us.saturating_mul(i128::from(self.drift_ppm)),
+            i128::from(PPM_SCALE),
+        );
+        let predicted = i128::from(self.clock_offset_us).saturating_add(drift_delta);
+        predicted.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+    }
+
+    #[must_use]
+    pub fn predict_remote_time_us(&self, local_time_us: u64) -> u64 {
+        let offset = self.predict_offset_us_at(local_time_us);
+        let remote = i128::from(local_time_us) + i128::from(offset);
+        remote.clamp(0, i128::from(u64::MAX)) as u64
+    }
+
+    #[must_use]
+    pub fn predict_tick_offset_at(&self, local_time_us: u64) -> i64 {
+        if self.accepted_samples == 0 || self.config.tick_duration_us == 0 {
+            return 0;
+        }
+        let offset_us = self.predict_offset_us_at(local_time_us);
+        let ticks = rounded_div_i128(
+            i128::from(offset_us),
+            i128::from(self.config.tick_duration_us),
+        );
+        ticks.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+    }
+
+    #[must_use]
+    pub fn predict_remote_tick(&self, local_tick: u64, local_time_us: u64) -> u64 {
+        let tick_offset = self.predict_tick_offset_at(local_time_us);
+        let remote = i128::from(local_tick) + i128::from(tick_offset);
+        remote.clamp(0, i128::from(u64::MAX)) as u64
+    }
+
+    #[must_use]
+    pub fn time_sync_hint_at(&self, local_time_us: u64) -> TimeSyncHint {
+        if !self.is_synchronized() {
+            return TimeSyncHint::Steady;
+        }
+        let offset_us = self.predict_offset_us_at(local_time_us);
+        let threshold = i64::try_from(self.config.hold_frame_threshold_us).unwrap_or(i64::MAX);
+        if offset_us <= -threshold {
+            TimeSyncHint::HoldOneFrame
+        } else if offset_us >= threshold {
+            TimeSyncHint::CatchUpOneFrame
+        } else {
+            TimeSyncHint::Steady
+        }
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> TimeSyncSnapshot {
+        let min_rtt_us = self.window.iter().map(|s| s.rtt_us).min().unwrap_or(0);
+        let median_rtt_us = self.median_rtt_us();
+        let recommended_tick_offset = self.predict_tick_offset_at(self.anchor_local_us);
+        let hint = self.time_sync_hint_at(self.anchor_local_us);
+        TimeSyncSnapshot {
+            is_synchronized: self.is_synchronized(),
+            accepted_samples: self.accepted_samples,
+            rejected_outliers: self.rejected_outliers,
+            rejected_invalid: self.rejected_invalid,
+            rejected_out_of_order: self.rejected_out_of_order,
+            resync_count: self.resync_count,
+            last_rtt_us: self.last_rtt_us,
+            min_rtt_us,
+            median_rtt_us,
+            smoothed_rtt_us: self.smoothed_rtt_us,
+            jitter_us: self.jitter_us,
+            clock_offset_us: self.clock_offset_us,
+            drift_ppm: self.drift_ppm,
+            anchor_local_us: self.anchor_local_us,
+            recommended_tick_offset,
+            hint,
+        }
+    }
+
+    #[must_use]
+    pub fn deterministic_digest(&self) -> [u8; 32] {
+        let mut hasher = Blake3Hasher::new();
+        hasher.write_u64(self.config.tick_duration_us);
+        hasher.write_u64(self.config.window_size as u64);
+        hasher.write_u64(self.config.min_samples_for_lock as u64);
+        hasher.write_u32(self.config.rtt_alpha_ppm);
+        hasher.write_u32(self.config.jitter_alpha_ppm);
+        hasher.write_u32(self.config.offset_alpha_ppm);
+        hasher.write_u32(self.config.outlier_jitter_multiplier);
+        hasher.write_u64(self.config.outlier_min_margin_us);
+        hasher.write_u64(u64::from(self.config.max_consecutive_outliers));
+        hasher.write_i64(i64::from(self.config.max_drift_ppm));
+        hasher.write_u64(self.config.hold_frame_threshold_us);
+        hasher.write_u64(self.accepted_samples);
+        hasher.write_u64(self.rejected_outliers);
+        hasher.write_u64(self.rejected_invalid);
+        hasher.write_u64(self.rejected_out_of_order);
+        hasher.write_u64(self.resync_count);
+        hasher.write_u64(u64::from(self.consecutive_outliers));
+        hasher.write_u64(self.last_rtt_us);
+        hasher.write_u64(self.smoothed_rtt_us);
+        hasher.write_u64(self.jitter_us);
+        hasher.write_i64(self.clock_offset_us);
+        hasher.write_i64(i64::from(self.drift_ppm));
+        hasher.write_u64(self.anchor_local_us);
+        hasher.write_u64(self.window.len() as u64);
+        for sample in &self.window {
+            hasher.write_u64(sample.local_recv_us);
+            hasher.write_u64(sample.rtt_us);
+            hasher.write_i64(sample.offset_us);
+        }
+        hasher.finalize()
+    }
+
+    fn apply_resync(&mut self, local_recv_us: u64, rtt_us: u64, offset_us: i64) {
+        self.window.clear();
+        self.consecutive_outliers = 0;
+        self.resync_count = self.resync_count.saturating_add(1);
+        self.accepted_samples = self.accepted_samples.saturating_add(1);
+        self.last_accepted_local_us = Some(local_recv_us);
+        self.last_rtt_us = rtt_us;
+        self.smoothed_rtt_us = rtt_us;
+        self.jitter_us = 0;
+        self.clock_offset_us = offset_us;
+        self.drift_ppm = 0;
+        self.anchor_local_us = local_recv_us;
+        self.push_window_sample(AcceptedTimeSyncSample {
+            local_recv_us,
+            rtt_us,
+            offset_us,
+        });
+    }
+
+    fn apply_accepted_sample(&mut self, local_recv_us: u64, rtt_us: u64, offset_us: i64) {
+        if self.window.is_empty() {
+            self.smoothed_rtt_us = rtt_us;
+            self.jitter_us = 0;
+            self.clock_offset_us = offset_us;
+            self.drift_ppm = 0;
+        } else {
+            let rtt_delta = rtt_us.abs_diff(self.smoothed_rtt_us);
+            self.smoothed_rtt_us =
+                ewma_u64(self.smoothed_rtt_us, rtt_us, self.config.rtt_alpha_ppm);
+            self.jitter_us = ewma_u64(self.jitter_us, rtt_delta, self.config.jitter_alpha_ppm);
+            let prior_offset = self.predict_offset_us_at(local_recv_us);
+            self.clock_offset_us = ewma_i64(prior_offset, offset_us, self.config.offset_alpha_ppm);
+        }
+
+        self.accepted_samples = self.accepted_samples.saturating_add(1);
+        self.last_accepted_local_us = Some(local_recv_us);
+        self.last_rtt_us = rtt_us;
+        self.anchor_local_us = local_recv_us;
+        self.push_window_sample(AcceptedTimeSyncSample {
+            local_recv_us,
+            rtt_us,
+            offset_us,
+        });
+        self.recompute_drift_ppm();
+    }
+
+    fn push_window_sample(&mut self, sample: AcceptedTimeSyncSample) {
+        if self.window.len() == self.config.window_size {
+            self.window.pop_front();
+        }
+        self.window.push_back(sample);
+    }
+
+    fn median_rtt_us(&self) -> u64 {
+        if self.window.is_empty() {
+            return 0;
+        }
+        let mut rtts = [0_u64; MAX_TIME_SYNC_WINDOW_SIZE];
+        let count = self.window.len().min(MAX_TIME_SYNC_WINDOW_SIZE);
+        for (dst, sample) in rtts[..count].iter_mut().zip(self.window.iter()) {
+            *dst = sample.rtt_us;
+        }
+        rtts[..count].sort_unstable();
+        median_sorted_u64(&rtts[..count])
+    }
+
+    fn mad_rtt_us(&self, median_rtt_us: u64) -> u64 {
+        if self.window.is_empty() {
+            return 0;
+        }
+        let mut devs = [0_u64; MAX_TIME_SYNC_WINDOW_SIZE];
+        let count = self.window.len().min(MAX_TIME_SYNC_WINDOW_SIZE);
+        for (dst, sample) in devs[..count].iter_mut().zip(self.window.iter()) {
+            *dst = sample.rtt_us.abs_diff(median_rtt_us);
+        }
+        devs[..count].sort_unstable();
+        median_sorted_u64(&devs[..count])
+    }
+
+    fn outlier_rtt_threshold_us(&self) -> u64 {
+        let median_rtt = self.median_rtt_us();
+        let baseline_rtt = median_rtt.min(self.smoothed_rtt_us);
+        let mult = u64::from(self.config.outlier_jitter_multiplier);
+        let jitter_band = self.jitter_us.saturating_mul(mult);
+        let mad_band = self.mad_rtt_us(median_rtt).saturating_mul(mult);
+        let margin = jitter_band
+            .max(mad_band)
+            .max(self.config.outlier_min_margin_us);
+        baseline_rtt.saturating_add(margin)
+    }
+
+    fn recompute_drift_ppm(&mut self) {
+        let min_for_drift = self.config.min_samples_for_lock.max(3);
+        if self.window.len() < min_for_drift {
+            self.drift_ppm = 0;
+            return;
+        }
+        let Some(first) = self.window.front() else {
+            self.drift_ppm = 0;
+            return;
+        };
+        let x0 = i128::from(first.local_recv_us);
+        let y0 = i128::from(first.offset_us);
+        let n = self.window.len() as i128;
+
+        let mut sum_x: i128 = 0;
+        let mut sum_y: i128 = 0;
+        let mut sum_xx: i128 = 0;
+        let mut sum_xy: i128 = 0;
+
+        for sample in &self.window {
+            let dx = i128::from(sample.local_recv_us) - x0;
+            let dy = i128::from(sample.offset_us) - y0;
+            sum_x = sum_x.saturating_add(dx);
+            sum_y = sum_y.saturating_add(dy);
+            sum_xx = sum_xx.saturating_add(dx.saturating_mul(dx));
+            sum_xy = sum_xy.saturating_add(dx.saturating_mul(dy));
+        }
+
+        let denominator = n
+            .saturating_mul(sum_xx)
+            .saturating_sub(sum_x.saturating_mul(sum_x));
+        if denominator <= 0 {
+            return;
+        }
+        let cov_num = n
+            .saturating_mul(sum_xy)
+            .saturating_sub(sum_x.saturating_mul(sum_y));
+        let scaled_num = cov_num.saturating_mul(i128::from(PPM_SCALE));
+        let raw_ppm = rounded_div_i128(scaled_num, denominator);
+        let limit = i128::from(self.config.max_drift_ppm);
+        self.drift_ppm = raw_ppm.clamp(-limit, limit) as i32;
+    }
+}
+
+fn median_sorted_u64(sorted: &[u64]) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let mid = sorted.len() / 2;
+    if sorted.len() % 2 == 1 {
+        sorted[mid]
+    } else {
+        let sum = u128::from(sorted[mid - 1]) + u128::from(sorted[mid]);
+        (sum / 2) as u64
+    }
+}
+
+fn ewma_u64(prev: u64, sample: u64, alpha_ppm: u32) -> u64 {
+    let scale = u128::from(PPM_SCALE);
+    let alpha = u128::from(alpha_ppm.min(PPM_SCALE));
+    let inv_alpha = scale - alpha;
+    let num = u128::from(prev)
+        .saturating_mul(inv_alpha)
+        .saturating_add(u128::from(sample).saturating_mul(alpha))
+        .saturating_add(scale / 2);
+    (num / scale).min(u128::from(u64::MAX)) as u64
+}
+
+fn ewma_i64(prev: i64, sample: i64, alpha_ppm: u32) -> i64 {
+    let scale = i128::from(PPM_SCALE);
+    let alpha = i128::from(alpha_ppm.min(PPM_SCALE));
+    let inv_alpha = scale - alpha;
+    let num = i128::from(prev)
+        .saturating_mul(inv_alpha)
+        .saturating_add(i128::from(sample).saturating_mul(alpha));
+    rounded_div_i128(num, scale).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
+
+fn rounded_div_i128(numerator: i128, denominator: i128) -> i128 {
+    if denominator == 0 {
+        return 0;
+    }
+    let half = denominator.abs() / 2;
+    let adjusted = if (numerator >= 0) == (denominator > 0) {
+        numerator.saturating_add(half)
+    } else {
+        numerator.saturating_sub(half)
+    };
+    adjusted / denominator
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StallReason {
@@ -90,10 +740,11 @@ struct PeerState {
     last_remote_frame_advantage: i16,
     last_heard_step: u64,
     disconnected: bool,
+    time_sync: TimeSyncEstimator,
 }
 
 impl PeerState {
-    fn new() -> Self {
+    fn new(time_sync: TimeSyncEstimator) -> Self {
         Self {
             confirmed_inputs: BTreeMap::new(),
             contiguous_confirmed_tick: None,
@@ -101,6 +752,7 @@ impl PeerState {
             last_remote_frame_advantage: 0,
             last_heard_step: 0,
             disconnected: false,
+            time_sync,
         }
     }
 
@@ -176,9 +828,10 @@ impl RollbackSession {
     pub fn new(config: RollbackConfig) -> Result<Self, NetError> {
         config.validate()?;
 
+        let default_time_sync = TimeSyncEstimator::new(TimeSyncConfig::default_60hz())?;
         let mut peers = Vec::with_capacity(usize::from(config.player_count));
         for _ in 0..config.player_count {
-            let mut peer = PeerState::new();
+            let mut peer = PeerState::new(default_time_sync.clone());
             for delay_tick in 0..u64::from(config.input_delay) {
                 peer.insert_confirmed(delay_tick, NetInputBytes::empty());
             }
@@ -241,6 +894,59 @@ impl RollbackSession {
     #[must_use]
     pub const fn stats(&self) -> SessionStats {
         self.stats
+    }
+
+    pub fn configure_time_sync(&mut self, config: TimeSyncConfig) -> Result<(), NetError> {
+        let template = TimeSyncEstimator::new(config)?;
+        for peer in &mut self.peers {
+            peer.time_sync = template.clone();
+        }
+        Ok(())
+    }
+
+    pub fn record_peer_time_sync_sample(
+        &mut self,
+        peer: PlayerHandle,
+        sample: TimeSyncSample,
+    ) -> Result<TimeSyncSampleVerdict, NetError> {
+        if peer.0 >= self.config.player_count {
+            return Err(NetError::UnknownPlayer {
+                player: peer,
+                player_count: self.config.player_count,
+            });
+        }
+        if peer == self.config.local_player {
+            return Err(NetError::InvalidConfig {
+                field: "peer",
+                reason: "cannot record remote time sync sample for local player".to_string(),
+            });
+        }
+        Ok(self.peers[peer.index()].time_sync.record_sample(sample))
+    }
+
+    pub fn peer_time_sync(&self, peer: PlayerHandle) -> Result<&TimeSyncEstimator, NetError> {
+        if peer.0 >= self.config.player_count {
+            return Err(NetError::UnknownPlayer {
+                player: peer,
+                player_count: self.config.player_count,
+            });
+        }
+        Ok(&self.peers[peer.index()].time_sync)
+    }
+
+    pub fn peer_time_sync_snapshot(
+        &self,
+        peer: PlayerHandle,
+    ) -> Result<TimeSyncSnapshot, NetError> {
+        Ok(self.peer_time_sync(peer)?.snapshot())
+    }
+
+    pub fn peer_time_sync_hint(
+        &self,
+        peer: PlayerHandle,
+        local_time_us: u64,
+    ) -> Result<TimeSyncHint, NetError> {
+        Ok(self.peer_time_sync(peer)?.time_sync_hint_at(local_time_us))
     }
 
     pub fn drain_events(&mut self) -> Vec<NetEvent> {
@@ -1255,5 +1961,76 @@ mod tests {
                 assert_eq!(peer.confirmed_hashes[&tick], expected);
             }
         }
+    }
+
+    #[test]
+    fn time_sync_estimator_converges_and_filters_outliers() {
+        let cfg = super::TimeSyncConfig::default_60hz();
+        let mut estimator = super::TimeSyncEstimator::new(cfg).unwrap();
+
+        let true_offset_us: i64 = 50_000;
+        let true_rtt_us: u64 = 24_000;
+        let half_rtt = true_rtt_us / 2;
+
+        for i in 0..10_u64 {
+            let t1 = 1_000_000 + i * 100_000;
+            let t2 = (i128::from(t1) + i128::from(half_rtt) + i128::from(true_offset_us)) as u64;
+            let t3 = t2 + 2_000;
+            let t4 = t1 + true_rtt_us + 2_000;
+            let verdict = estimator.record_sample(super::TimeSyncSample::new(t1, t2, t3, t4));
+            assert!(matches!(
+                verdict,
+                super::TimeSyncSampleVerdict::Accepted { .. }
+            ));
+        }
+
+        let snap = estimator.snapshot();
+        assert!(snap.is_synchronized);
+        assert_eq!(snap.smoothed_rtt_us, true_rtt_us);
+        assert_eq!(snap.jitter_us, 0);
+        assert_eq!(snap.clock_offset_us, true_offset_us);
+        assert_eq!(snap.drift_ppm, 0);
+
+        let spike_t1 = 2_000_000;
+        let spike_verdict = estimator.record_sample(super::TimeSyncSample::new(
+            spike_t1,
+            spike_t1 + 12_000 + 50_000,
+            spike_t1 + 14_000 + 50_000,
+            spike_t1 + 300_000,
+        ));
+        assert!(matches!(
+            spike_verdict,
+            super::TimeSyncSampleVerdict::RejectedOutlier { .. }
+        ));
+        assert_eq!(estimator.clock_offset_us(), true_offset_us);
+        assert_eq!(estimator.snapshot().rejected_outliers, 1);
+    }
+
+    #[test]
+    fn time_sync_estimator_tracks_linear_drift_deterministically() {
+        let cfg = super::TimeSyncConfig::default_60hz();
+        let mut est_a = super::TimeSyncEstimator::new(cfg).unwrap();
+        let mut est_b = super::TimeSyncEstimator::new(cfg).unwrap();
+
+        let base_offset_us: i64 = 10_000;
+        let drift_ppm: i64 = 500;
+        let rtt_us: u64 = 20_000;
+
+        for i in 0..16_u64 {
+            let t1 = 1_000_000 + i * 200_000;
+            let t4 = t1 + rtt_us;
+            let mid_local = t1 + rtt_us / 2;
+            let elapsed = mid_local - 1_000_000;
+            let current_offset = base_offset_us + ((elapsed as i64 * drift_ppm) / 1_000_000);
+            let remote_mid = (mid_local as i64 + current_offset) as u64;
+            let sample = super::TimeSyncSample::from_ping_pong(t1, remote_mid, t4);
+            let va = est_a.record_sample(sample);
+            let vb = est_b.record_sample(sample);
+            assert_eq!(va, vb);
+        }
+
+        assert_eq!(est_a.snapshot(), est_b.snapshot());
+        assert_eq!(est_a.deterministic_digest(), est_b.deterministic_digest());
+        assert!((est_a.drift_ppm() - 500).abs() <= 5);
     }
 }

@@ -14,7 +14,12 @@ pub use delta_codec::{
 pub use protocol::{
     ChecksumHeartbeat, InputAckEntry, LayeredChecksumExchange, NetPacket, RedundantInputPacket,
 };
-pub use session::{NetEvent, RollbackRequest, RollbackSession, SessionStats, StallReason};
+pub use session::{
+    DEFAULT_TIME_SYNC_TICK_DURATION_US, DEFAULT_TIME_SYNC_WINDOW_SIZE, MAX_TIME_SYNC_DRIFT_PPM,
+    MAX_TIME_SYNC_WINDOW_SIZE, MIN_TIME_SYNC_WINDOW_SIZE, NetEvent, RollbackRequest,
+    RollbackSession, SessionStats, StallReason, TimeSyncConfig, TimeSyncEstimator, TimeSyncHint,
+    TimeSyncSample, TimeSyncSampleVerdict, TimeSyncSnapshot,
+};
 pub use snapshot_ring::{InputPredictor, RepeatLastConfirmedPredictor, RollbackSnapshotRing};
 pub use transport::{InMemoryNetSim, NetLinkProfile, NetSimStats, NetTransport};
 pub use types::{
