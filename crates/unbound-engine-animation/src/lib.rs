@@ -18,6 +18,7 @@ pub mod inertialize;
 pub mod look_at_aim_solver;
 pub mod mixer;
 pub mod motion_matching;
+pub mod motion_warp_target_aligner;
 pub mod plugin;
 pub mod pose;
 pub mod pose_lod_update_budgeter;
@@ -127,6 +128,12 @@ pub use motion_matching::{
     MOTION_TRAJECTORY_HORIZONS_SEC, MotionDatabaseConfig, MotionFeatureVector, MotionFrameKey,
     MotionFrameSample, MotionMatchError, MotionMatchResult, MotionMatcher, MotionMatchingDatabase,
     MotionQuery,
+};
+pub use motion_warp_target_aligner::{
+    DEFAULT_FALLBACK_BASE_STEP_MM, MAX_FALLBACK_STEP_DISPLACEMENT_MM, MOTION_WARP_BPS_SCALE,
+    MOTION_WARP_FULL_TURN_MDEG, MOTION_WARP_HALF_TURN_MDEG, MOTION_WARP_HASH_DOMAIN,
+    MotionWarpSnapshot, MotionWarpTargetAligner, WarpActorState, WarpStepInput, WarpStepOutput,
+    WarpTargetAnchor, WarpWindowSpec, normalize_yaw_mdeg, shortest_yaw_delta_mdeg,
 };
 pub use plugin::{
     AnimatedSkeleton, AnimationPlugin, EntityAnimationEvent, animation_fixed_step_system,
