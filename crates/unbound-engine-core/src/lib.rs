@@ -4,6 +4,7 @@ pub mod blackboard;
 pub mod command_ledger;
 pub mod commands;
 pub mod contracts;
+pub mod cooldown_charge_tracker;
 pub mod det_hash;
 pub mod deterministic_task_budget;
 pub mod dirty;
@@ -59,6 +60,11 @@ pub use commands::{
     CommandFlushReport, CommandKind, CommandSequence, WorldCommandQueue, WorldCommandStats,
 };
 pub use contracts::{CameraTarget, InputState};
+pub use cooldown_charge_tracker::{
+    COOLDOWN_CHARGE_TRACKER_HASH_DOMAIN, CooldownChargeTracker, CooldownSlotSpec,
+    CooldownSlotState, CooldownTrackerError, HASTE_BPS_BASE, MAX_HASTE_BPS, MAX_TRACKED_SLOTS,
+    SharedGroupState, TriggerOutcome,
+};
 pub use det_hash::DeterministicHash;
 pub use deterministic_task_budget::{
     BudgetedTaskId, DEFAULT_AGING_BOOST_PER_TICK, DEFAULT_FRAME_UNIT_BUDGET,
