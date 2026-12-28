@@ -1,4 +1,5 @@
 mod dsp_biquad_chain;
+mod e2_mixer_snapshot;
 mod e3_spatial_mixer_presets;
 mod e4_timemachine_concurrency_doppler;
 mod perf05_zero_alloc;
