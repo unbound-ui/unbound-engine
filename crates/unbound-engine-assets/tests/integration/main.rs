@@ -1,5 +1,6 @@
 mod adr0008_cas_and_hot_reload_tx;
 mod adversarial_assets;
+mod asset_cook_cache;
 mod assets_perf_and_fault_injection;
 mod e2_bundle_diagnostics;
 mod e5_i18n_asset_variant;
