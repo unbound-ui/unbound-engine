@@ -21,6 +21,7 @@ mod e2_nav_bake_integrity;
 mod e4_time_machine_avoidance_carving;
 mod off_mesh_link;
 mod path_corridor;
+mod patrol_route_scheduler;
 mod perf_zero_alloc_and_crowd_stress;
 mod tactical_influence;
 mod w5_hierarchical_formation;
