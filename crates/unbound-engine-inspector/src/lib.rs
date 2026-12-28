@@ -11,6 +11,7 @@ pub mod i18n_glossary_term_panel;
 pub mod i18n_locale_catalog_delta_patch_panel;
 pub mod i18n_plural_rule_delta_patch_panel;
 pub mod i18n_qa_panel;
+pub mod i18n_subtitle_timing_delta_patch_panel;
 pub mod i18n_variant_history_panel;
 pub mod live_ctl;
 pub mod mod_capability_policy_panel;
@@ -236,6 +237,35 @@ pub use i18n_qa_panel::{
     I18nHotReloadStatus, I18nLocaleSortOrder, I18nQaAlert, I18nQaAlertKind, I18nQaPanelDiff,
     I18nQaPanelFilter, I18nQaPanelInput, I18nQaPanelSnapshot, I18nQaPanelSummary, I18nQaSeverity,
     LocaleCoverageRow, PseudoLocalizationState, compute_coverage_permille, diff_i18n_qa_panels,
+};
+pub use i18n_subtitle_timing_delta_patch_panel::{
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_PANEL_BPS_SCALE,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_PANEL_DIGEST_DOMAIN,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_PANEL_SCHEMA_VERSION,
+    I18N_SUBTITLE_TIMING_DELTA_PATCH_REPORT_DIGEST_DOMAIN,
+    I18nSubtitleTimingDeltaAuditFindingInput, I18nSubtitleTimingDeltaAuditFindingRow,
+    I18nSubtitleTimingDeltaAuditSeverityView, I18nSubtitleTimingDeltaDiffKindView,
+    I18nSubtitleTimingDeltaEntryDiffRow, I18nSubtitleTimingDeltaEntryDomainView,
+    I18nSubtitleTimingDeltaEntryInput, I18nSubtitleTimingDeltaEntryRow,
+    I18nSubtitleTimingDeltaEntrySortOrder, I18nSubtitleTimingDeltaOpKindView,
+    I18nSubtitleTimingDeltaPaginationMeta, I18nSubtitleTimingDeltaPatchAlert,
+    I18nSubtitleTimingDeltaPatchAlertKind, I18nSubtitleTimingDeltaPatchFilter,
+    I18nSubtitleTimingDeltaPatchHealthStatus, I18nSubtitleTimingDeltaPatchPanel,
+    I18nSubtitleTimingDeltaPatchPanelInput, I18nSubtitleTimingDeltaPatchPanelSnapshot,
+    I18nSubtitleTimingDeltaPatchQuarantineInput, I18nSubtitleTimingDeltaPatchQuarantineRow,
+    I18nSubtitleTimingDeltaPatchRecoveryInput, I18nSubtitleTimingDeltaPatchRecoverySourceView,
+    I18nSubtitleTimingDeltaPatchSeverity, I18nSubtitleTimingDeltaPatchSnapshotInput,
+    I18nSubtitleTimingDeltaPatchSnapshotRow, I18nSubtitleTimingDeltaPatchSortOrder,
+    I18nSubtitleTimingDeltaPatchSummary, I18nSubtitleTimingDeltaPatchValidationReport,
+    I18nSubtitleTimingDeltaPatchVersionDiff, I18nSubtitleTimingDeltaPreflightVerdictView,
+    I18nSubtitleTimingDeltaSimulationOutcome, classify_subtitle_timing_delta_alert_severity,
+    classify_subtitle_timing_delta_audit_severity,
+    classify_subtitle_timing_delta_recovery_severity,
+    classify_subtitle_timing_delta_verdict_severity,
+    diff_i18n_subtitle_timing_delta_patch_snapshots,
+    simulate_i18n_subtitle_timing_delta_apply_and_rollback,
+    upstream_subtitle_timing_delta_schema_version,
 };
 pub use i18n_variant_history_panel::{
     I18N_VARIANT_HISTORY_COVERAGE_BPS_SCALE, I18N_VARIANT_HISTORY_DIFF_DIGEST_DOMAIN,
