@@ -49,6 +49,7 @@ pub mod narrative_quest_delta_patch_store;
 pub mod prefab_guard;
 pub mod prefab_override;
 pub mod save;
+pub mod save_schema_migration;
 pub mod scene;
 pub mod scene_patch;
 pub mod scene_scope;
@@ -1430,6 +1431,16 @@ pub use save::{
     MigrationStepReport, MigrationValidationReport, SaveCodec, SaveData, SchemaMigrator,
     SubSchemaBundle, SubSchemaPolicy, TransactionalSaveMigrator, VersionedSubPayload,
     list_pre_migrate_archives,
+};
+pub use save_schema_migration::{
+    ATOMIC_UPGRADE_BACKUP_SUFFIX, ATOMIC_UPGRADE_STAGE_SUFFIX, AtomicUpgradeReport,
+    AtomicUpgradeVerifier, CompatibilityReport, DualRunMigrationProof, PieWriteCheckReport,
+    PieWriteGuardMode, PieWritePolicy, SAVE_SCHEMA_LF_NEWLINE, SaveFieldValue,
+    SaveMigrationOperationKind, SaveSchemaMigrationPieGuard, SchemaDocument, SchemaFieldSpec,
+    SchemaMigrationError, SchemaMigrationGraph, SchemaMigrationPlan, SchemaMigrationStepFn,
+    SchemaSpec, UnknownFieldPolicy, UpgradeFaultPoint, UpgradePhase, apply_compatibility_policy,
+    check_pie_write_compatibility, deserialize_schema_document, migrate_document_with_policy,
+    serialize_canonical_lf, verify_canonical_lf, verify_dual_run_migration_determinism,
 };
 pub use scene::{
     ComponentData, ComponentOverride, FieldOverride, MAX_PREFAB_INHERITANCE_DEPTH, NodeOverride,
