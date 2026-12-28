@@ -6,6 +6,7 @@ pub mod entity_interpolation;
 pub mod interest_management;
 pub mod jitter_buffer;
 pub mod lag_compensation;
+pub mod packet_fragment_reassembler;
 pub mod prediction_window;
 pub mod protocol;
 pub mod reliable_ordered_channel;
@@ -88,6 +89,14 @@ pub use lag_compensation::{
     LagRewindQuery, MAX_ALLOWED_REWIND_TICKS, MAX_HIT_VOLUME_RADIUS, MAX_LAG_HISTORY_CAPACITY,
     MAX_QUANTIZED_COORD, QuantizedRay, RAY_T_PPM_SCALE, ResolvedRewindTarget, RewindClampReason,
     interpolate_hit_volume_shape, lerp_i64_bps, lerp_quantized_position, lerp_u64_bps,
+};
+pub use packet_fragment_reassembler::{
+    DEFAULT_MAX_FRAGMENT_PAYLOAD_BYTES, DEFAULT_MAX_FRAGMENTS_PER_MESSAGE,
+    DEFAULT_MAX_INFLIGHT_MESSAGES_PER_PEER, DEFAULT_MAX_TOTAL_BUFFERED_BYTES,
+    DEFAULT_REASSEMBLY_TIMEOUT_MS, FragmentConfig, FragmentError, FragmentHeader, FragmentPacket,
+    FragmentRejectReason, MAX_ALLOWED_FRAGMENTS_PER_MESSAGE,
+    PACKET_FRAGMENT_REASSEMBLER_HASH_DOMAIN, PacketFragmentReassembler, ReassemblerTelemetry,
+    ReassemblyEvent, fragment_message,
 };
 pub use prediction_window::{
     DEFAULT_ADVANTAGE_EWMA_ALPHA_PPM, DEFAULT_DECREASE_HOLD_TICKS, DEFAULT_DECREASE_HYSTERESIS_US,
