@@ -10,6 +10,7 @@ mod ecs_determinism_stress;
 mod schedule_conditions_tests;
 mod spatial_event_bus;
 mod state_schedule;
+mod status_effect_stack_ledger;
 mod time_machine;
 mod time_scale_scheduler;
 mod utility_scorer;
