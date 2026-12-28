@@ -14,6 +14,7 @@ mod w5_triggers_layers_and_sleep;
 mod wf1_joints_extended;
 mod wf1_spatial_query_solver;
 mod wf1_trigger_volume;
+mod wind_vortex_field_tests;
 
 use glam::{Quat, Vec3};
 use std::fs;
