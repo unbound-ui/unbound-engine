@@ -49,6 +49,7 @@ pub mod narrative_quest_delta_patch_store;
 pub mod prefab_guard;
 pub mod prefab_override;
 pub mod save;
+pub mod save_delta_checkpoint;
 pub mod save_schema_migration;
 pub mod scene;
 pub mod scene_patch;
@@ -1431,6 +1432,14 @@ pub use save::{
     MigrationStepReport, MigrationValidationReport, SaveCodec, SaveData, SchemaMigrator,
     SubSchemaBundle, SubSchemaPolicy, TransactionalSaveMigrator, VersionedSubPayload,
     list_pre_migrate_archives,
+};
+pub use save_delta_checkpoint::{
+    ChainDiagnostics, ChainVerificationError, ChainVerificationReport, CheckpointFrame,
+    CheckpointId, CheckpointKind, CompactionPolicy, CompactionReport, DeltaOp,
+    RollbackAuditSummary, SAVE_DELTA_CHECKPOINT_CHAIN_DOMAIN, SAVE_DELTA_CHECKPOINT_CONTENT_DOMAIN,
+    SAVE_DELTA_CHECKPOINT_GENESIS_PARENT_HASH, SAVE_DELTA_CHECKPOINT_SCHEMA_VERSION,
+    SAVE_DELTA_CHECKPOINT_STATE_DOMAIN, SaveDeltaCheckpointChain, SaveDeltaCheckpointError,
+    SaveStateMap, compute_state_digest_hex, diff_save_states,
 };
 pub use save_schema_migration::{
     ATOMIC_UPGRADE_BACKUP_SUFFIX, ATOMIC_UPGRADE_STAGE_SUFFIX, AtomicUpgradeReport,
