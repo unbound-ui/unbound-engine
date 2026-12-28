@@ -239,8 +239,10 @@ impl RadialCooldownSweepTracker {
             let is_available_now = slot.charges_available > 0 && gcd_after == 0;
             if was_unavailable && is_available_now && slot.config.ready_pulse_duration_ms > 0 {
                 let overshoot = delta_ms.saturating_sub(time_to_available);
-                slot.ready_pulse_remaining_ms =
-                    slot.config.ready_pulse_duration_ms.saturating_sub(overshoot);
+                slot.ready_pulse_remaining_ms = slot
+                    .config
+                    .ready_pulse_duration_ms
+                    .saturating_sub(overshoot);
             }
         }
     }
@@ -431,7 +433,10 @@ mod tests {
 
     #[test]
     fn unit_display_label_thresholds() {
-        assert_eq!(compute_display_label(0, 1_000), CooldownDisplayLabel::Hidden);
+        assert_eq!(
+            compute_display_label(0, 1_000),
+            CooldownDisplayLabel::Hidden
+        );
         assert_eq!(
             compute_display_label(1, 1_000),
             CooldownDisplayLabel::Tenths {
