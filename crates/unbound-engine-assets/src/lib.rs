@@ -1060,3 +1060,9 @@ pub use asset_shader_variant_warmup_planner::{
     ShaderVariantKey, ShaderVariantSpec, VariantWarmupState, WarmupFramePlan, WarmupPlanError,
     WarmupTier,
 };
+
+pub mod asset_mount_override_resolver;
+pub use asset_mount_override_resolver::{
+    ASSET_MOUNT_OVERRIDE_RESOLVER_STATE_HASH_DOMAIN, AssetMountOverrideResolver, MountEntryKind,
+    MountOverrideError, MountResolverConfig, MountSourceId, MountSourceSpec, ResolvedAssetMount,
+};
