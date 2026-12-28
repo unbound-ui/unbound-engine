@@ -7,6 +7,7 @@ mod ecs_determinism_stress;
 mod schedule_conditions_tests;
 mod state_schedule;
 mod time_machine;
+mod time_scale_scheduler;
 mod w4_core_stress;
 mod w5_command_buffer_and_hierarchy;
 mod w5_core_stress;
