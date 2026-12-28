@@ -7,6 +7,7 @@ pub mod dynamic_obstacle;
 pub mod flow_field;
 pub mod formation;
 pub mod nav_congestion_reroute_planner;
+pub mod nav_flank_slot_allocator;
 pub mod nav_jump_link_reservation;
 pub mod navmesh;
 pub mod off_mesh_link;
@@ -60,6 +61,10 @@ pub use landmass::{AgentState, ArchipelagoOptions, PointSampleDistance3d};
 pub use nav_congestion_reroute_planner::{
     BASELINE_COST_MULTIPLIER_BPS, CongestionConfig, CorridorEdgeId, CorridorSpec, NavAgentId,
     NavCongestionReroutePlanner, RerouteDirective,
+};
+pub use nav_flank_slot_allocator::{
+    FULL_CIRCLE_MDEG, FlankRingConfig, FlankSlotAssignment, NavFlankSlotAllocator, SlotRingTier,
+    TRIG_SCALE,
 };
 pub use nav_jump_link_reservation::{
     LinkReservationPolicy, LinkReservationPolicyError,
