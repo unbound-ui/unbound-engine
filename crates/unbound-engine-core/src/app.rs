@@ -1,10 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dirty::DirtySet;
 use crate::ecs::World;
 use crate::events::{EventOverflowPolicy, EventRegistry};
 use crate::hash::Blake3Hasher;
 use crate::resources::Resources;
+use crate::schedule_dag::{ScheduleDag, ScheduleDagError, SchedulePlan, ScheduleTieBreak};
 use crate::time::{FixedTimestepClock, TimeContext};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -160,6 +161,7 @@ pub struct EngineApp {
     dirty: DirtySet,
     clock: FixedTimestepClock,
     stages: [Vec<RegisteredSystem>; Stage::COUNT],
+    stage_dependencies: [BTreeSet<(&'static str, &'static str)>; Stage::COUNT],
     next_sequence: usize,
     initialized: bool,
     frame_count: u64,
@@ -186,6 +188,7 @@ impl EngineApp {
             dirty: DirtySet::new(),
             clock,
             stages: std::array::from_fn(|_| Vec::new()),
+            stage_dependencies: std::array::from_fn(|_| BTreeSet::new()),
             next_sequence: 0,
             initialized: false,
             frame_count: 0,
@@ -258,6 +261,83 @@ impl EngineApp {
         });
         list.sort_by_key(|item| (item.order, item.sequence));
         self
+    }
+
+    pub fn add_system_dependency(
+        &mut self,
+        stage: Stage,
+        before: &'static str,
+        after: &'static str,
+    ) -> &mut Self {
+        self.stage_dependencies[stage.index()].insert((before, after));
+        self
+    }
+
+    pub fn stage_schedule_dag(&self, stage: Stage) -> Result<ScheduleDag, ScheduleDagError> {
+        let mut dag = ScheduleDag::new();
+        for entry in &self.stages[stage.index()] {
+            dag.add_system_with_order(entry.system.name(), entry.order)?;
+        }
+        for &(before, after) in &self.stage_dependencies[stage.index()] {
+            let _ = dag.add_dependency(before, after);
+        }
+        Ok(dag)
+    }
+
+    pub fn compile_stage_schedule(
+        &self,
+        stage: Stage,
+        tie_break: ScheduleTieBreak,
+    ) -> Result<SchedulePlan, ScheduleDagError> {
+        let dag = self.stage_schedule_dag(stage)?;
+        dag.compile_with_tie_break(tie_break)
+    }
+
+    pub fn apply_stage_schedule_dag(
+        &mut self,
+        stage: Stage,
+        tie_break: ScheduleTieBreak,
+    ) -> Result<SchedulePlan, ScheduleDagError> {
+        let plan = self.compile_stage_schedule(stage, tie_break)?;
+        let entries = std::mem::take(&mut self.stages[stage.index()]);
+        let mut by_name: BTreeMap<&'static str, RegisteredSystem> = BTreeMap::new();
+        for entry in entries {
+            by_name.insert(entry.system.name(), entry);
+        }
+        let mut reordered = Vec::with_capacity(plan.ordered_systems.len());
+        for name in &plan.ordered_systems {
+            if let Some(entry) = by_name.remove(name.as_str()) {
+                reordered.push(entry);
+            }
+        }
+        self.stages[stage.index()] = reordered;
+        Ok(plan)
+    }
+
+    pub fn apply_all_stage_schedules(
+        &mut self,
+        tie_break: ScheduleTieBreak,
+    ) -> Result<BTreeMap<Stage, SchedulePlan>, ScheduleDagError> {
+        let mut plans = BTreeMap::new();
+        for stage in Stage::ALL {
+            let plan = self.compile_stage_schedule(stage, tie_break)?;
+            plans.insert(stage, plan);
+        }
+        for (stage, plan) in &plans {
+            let entries = std::mem::take(&mut self.stages[stage.index()]);
+            let mut by_name: BTreeMap<&'static str, RegisteredSystem> = BTreeMap::new();
+            for entry in entries {
+                by_name.insert(entry.system.name(), entry);
+            }
+            let mut reordered = Vec::with_capacity(plan.ordered_systems.len());
+            for name in &plan.ordered_systems {
+                if let Some(entry) = by_name.remove(name.as_str()) {
+                    reordered.push(entry);
+                }
+            }
+            self.stages[stage.index()] = reordered;
+        }
+        Ok(plans)
     }
 
     #[must_use]
@@ -336,6 +416,14 @@ impl EngineApp {
                 hasher.write_i32(entry.order);
                 hasher.write_u64(entry.sequence as u64);
                 hasher.write_str(entry.system.name());
+            }
+            let deps = &self.stage_dependencies[stage.index()];
+            if !deps.is_empty() {
+                hasher.write_u64(deps.len() as u64);
+                for &(before, after) in deps {
+                    hasher.write_str(before);
+                    hasher.write_str(after);
+                }
             }
         }
         hasher.finalize()
