@@ -1,4 +1,5 @@
 pub mod ccd_batch_query;
+pub mod contact_impulse_router;
 pub mod determinism;
 pub mod joints;
 pub mod kcc;
@@ -20,6 +21,13 @@ pub use ccd_batch_query::{
     CcdQueryOutcome, CcdQueryResult, CcdSweepHit, DEFAULT_MAX_QUERIES_PER_TICK,
     NonFiniteInputPolicy, TOI_QUANTIZATION_SCALE, digest_ccd_batch_results,
     digest_ccd_batch_results_hex, quantize_toi,
+};
+pub use contact_impulse_router::{
+    ContactImpulseRouter, ContactImpulseRouterConfig, ContactMotionKind, ContactPairKey,
+    ContactPhase, ContactSeverity, ContactTickReport, DEFAULT_MAX_EVENTS_PER_TICK,
+    IMPULSE_QUANTIZATION_SCALE, MaterialPairKey, MaterialPairRule, RawContactSample,
+    RoutedContactEvent, SPEED_QUANTIZATION_SCALE, digest_routed_contact_events,
+    digest_routed_contact_events_hex, quantize_impulse, quantize_speed,
 };
 pub use determinism::{
     DeterminismGuardError, det_acos, det_atan2, det_cos, det_extract_twist_angle,
