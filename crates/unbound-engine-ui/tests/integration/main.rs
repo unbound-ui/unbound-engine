@@ -38,6 +38,7 @@ mod narrative_quest_delta_patch_view;
 mod perf_06_zero_alloc;
 mod perf_zero_alloc_and_determinism;
 mod pie_viewport_passthrough;
+mod radial_wheel_controller;
 mod rich_text_bidi;
 mod subtitle_cue_scheduler;
 mod w4_focus_and_projection;
