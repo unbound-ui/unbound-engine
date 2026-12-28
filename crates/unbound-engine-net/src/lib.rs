@@ -10,6 +10,7 @@ pub mod prediction_window;
 pub mod protocol;
 pub mod reliable_ordered_channel;
 pub mod rollback_snapshot;
+pub mod rpc_rate_limiter;
 pub mod session;
 pub mod snapshot_ring;
 pub mod transport;
@@ -118,6 +119,13 @@ pub use rollback_snapshot::{
     MAX_ROLLBACK_SNAPSHOT_CAPACITY, RollbackRestoreResult, RollbackSnapshotConfig,
     RollbackSnapshotError, RollbackSnapshotMetrics, SnapshotFrameKind, StoredSnapshotMeta,
     decode_keyframe_rle, decode_xor_delta_rle, encode_keyframe_rle, encode_xor_delta_rle,
+};
+pub use rpc_rate_limiter::{
+    DEFAULT_RPC_BASE_COST_MILLI_TOKENS, DEFAULT_RPC_BUCKET_CAPACITY_MILLI_TOKENS,
+    DEFAULT_RPC_QUARANTINE_COOLDOWN_TICKS, DEFAULT_RPC_REFILL_MILLI_TOKENS_PER_TICK,
+    DEFAULT_RPC_VIOLATION_THRESHOLD, PeerQuotaSnapshot, RPC_MILLI_TOKEN_SCALE,
+    RPC_RATE_LIMITER_HASH_DOMAIN, RpcBucketPolicy, RpcChannelId, RpcDecision, RpcPeerId,
+    RpcRateLimiter, RpcRateLimiterError,
 };
 pub use session::{
     DEFAULT_TIME_SYNC_TICK_DURATION_US, DEFAULT_TIME_SYNC_WINDOW_SIZE, MAX_TIME_SYNC_DRIFT_PPM,
