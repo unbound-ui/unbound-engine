@@ -9,6 +9,7 @@ pub mod i18n_font_fallback_panel;
 pub mod i18n_font_locale_panel;
 pub mod i18n_glossary_term_panel;
 pub mod i18n_locale_catalog_delta_patch_panel;
+pub mod i18n_plural_rule_delta_patch_panel;
 pub mod i18n_qa_panel;
 pub mod i18n_variant_history_panel;
 pub mod live_ctl;
@@ -204,6 +205,30 @@ pub use i18n_locale_catalog_delta_patch_panel::{
     I18nLocalePluralCategoryView, classify_locale_catalog_alert_severity,
     classify_locale_catalog_approval_severity, classify_locale_catalog_audit_severity,
     classify_locale_catalog_recovery_severity, diff_i18n_locale_catalog_delta_patch_snapshots,
+};
+pub use i18n_plural_rule_delta_patch_panel::{
+    I18N_PLURAL_RULE_DELTA_PATCH_DIFF_DIGEST_DOMAIN, I18N_PLURAL_RULE_DELTA_PATCH_PANEL_BPS_SCALE,
+    I18N_PLURAL_RULE_DELTA_PATCH_PANEL_DIGEST_DOMAIN,
+    I18N_PLURAL_RULE_DELTA_PATCH_PANEL_SCHEMA_VERSION,
+    I18N_PLURAL_RULE_DELTA_PATCH_REPORT_DIGEST_DOMAIN, I18nPluralRuleDeltaAuditFindingInput,
+    I18nPluralRuleDeltaAuditFindingRow, I18nPluralRuleDeltaAuditSeverityView,
+    I18nPluralRuleDeltaDiffKindView, I18nPluralRuleDeltaEntryDiffRow,
+    I18nPluralRuleDeltaEntryDomainView, I18nPluralRuleDeltaEntryInput, I18nPluralRuleDeltaEntryRow,
+    I18nPluralRuleDeltaEntrySortOrder, I18nPluralRuleDeltaOpKindView,
+    I18nPluralRuleDeltaPatchAlert, I18nPluralRuleDeltaPatchAlertKind,
+    I18nPluralRuleDeltaPatchFilter, I18nPluralRuleDeltaPatchHealthStatus,
+    I18nPluralRuleDeltaPatchPanel, I18nPluralRuleDeltaPatchPanelInput,
+    I18nPluralRuleDeltaPatchPanelSnapshot, I18nPluralRuleDeltaPatchQuarantineInput,
+    I18nPluralRuleDeltaPatchQuarantineRow, I18nPluralRuleDeltaPatchRecoveryInput,
+    I18nPluralRuleDeltaPatchRecoverySourceView, I18nPluralRuleDeltaPatchSeverity,
+    I18nPluralRuleDeltaPatchSnapshotInput, I18nPluralRuleDeltaPatchSnapshotRow,
+    I18nPluralRuleDeltaPatchSortOrder, I18nPluralRuleDeltaPatchSummary,
+    I18nPluralRuleDeltaPatchValidationReport, I18nPluralRuleDeltaPatchVersionDiff,
+    I18nPluralRuleDeltaPreflightVerdictView, I18nPluralRuleDeltaSimulationOutcome,
+    classify_plural_rule_delta_alert_severity, classify_plural_rule_delta_audit_severity,
+    classify_plural_rule_delta_recovery_severity, classify_plural_rule_delta_verdict_severity,
+    diff_i18n_plural_rule_delta_patch_snapshots,
+    simulate_i18n_plural_rule_delta_apply_and_rollback, upstream_plural_rule_delta_schema_version,
 };
 pub use i18n_qa_panel::{
     I18N_QA_PANEL_DIGEST_DOMAIN, I18N_QA_PANEL_SCHEMA_VERSION, I18nHotReloadRecord,
