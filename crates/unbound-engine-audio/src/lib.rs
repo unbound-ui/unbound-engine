@@ -2,6 +2,7 @@ pub mod acoustic_portal;
 pub mod backend;
 pub mod bus;
 pub mod command;
+pub mod dialogue_priority_queue;
 pub mod doppler_emitter;
 pub mod dsp;
 pub mod ducking;
@@ -50,6 +51,12 @@ pub use command::{
     MAX_LPF_CUTOFF_HZ, MIN_LPF_CUTOFF_HZ, MultiListenerEvaluation, STATIC_SFX_MAX_SECS,
     STREAMING_BGM_MIN_SECS, SpatialAudioParams, SpatialGainEvaluation,
     evaluate_multi_listener_spatial_gain, evaluate_spatial_gain,
+};
+pub use dialogue_priority_queue::{
+    ActiveDialogueCue, DEFAULT_MAX_CONCURRENT_GLOBAL, DEFAULT_MAX_PENDING_CUES,
+    DEFAULT_MIN_GAP_BETWEEN_CUES_MS, DIALOGUE_PRIORITY_QUEUE_HASH_DOMAIN, DialogueCueRequest,
+    DialogueEvent, DialogueInterruptPolicy, DialoguePriorityQueue, DialogueQueueConfig,
+    MAX_CONCURRENT_GLOBAL_LIMIT, MAX_PENDING_CUES_LIMIT, PendingDialogueCue,
 };
 pub use doppler_emitter::{
     COINCIDENT_DISTANCE_EPSILON, DEFAULT_DOPPLER_MAX_DISTANCE, DEFAULT_DOPPLER_MAX_PITCH,

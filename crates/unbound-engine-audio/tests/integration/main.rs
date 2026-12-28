@@ -1,4 +1,5 @@
 mod acoustic_portal;
+mod dialogue_priority_queue;
 mod doppler_emitter;
 mod dsp_biquad_chain;
 mod dynamic_music_director;
