@@ -55,6 +55,7 @@ mod narrative_media_delta_patch_store_cli;
 mod narrative_quest_delta_patch_store_cli;
 mod nav_bake;
 mod package;
+mod perf_regression_gate_cli;
 mod qa_farm;
 mod replay_diff;
 mod replay_mod_audit;
@@ -1510,6 +1511,15 @@ pub use crate::package::{
     SymbolEntry, SymbolFormat, build_release_package, default_symbols_out_dir,
     verify_release_package,
 };
+pub use crate::perf_regression_gate_cli::{
+    DEFAULT_ABSOLUTE_NOISE_FLOOR_US, DEFAULT_MAX_MEM_REGRESSION_BPS,
+    DEFAULT_MAX_P95_REGRESSION_BPS, DEFAULT_MAX_P99_REGRESSION_BPS, MAX_PERF_GATE_FILE_BYTES,
+    MAX_PERF_GATE_METRICS, MetricFieldComparison, PERF_GATE_SCHEMA_VERSION,
+    PERF_GATE_STATE_HASH_DOMAIN, PerfGateExit, PerfGateOutputFormat, PerfGatePolicy,
+    PerfGateReport, PerfGateRunner, PerfMetricComparison, PerfMetricSample, PerfSnapshot,
+    compute_delta_bps, evaluate_perf_gate, evaluate_perf_gate_paths, parse_policy_json,
+    parse_snapshot_json, perf_gate_usage_text,
+};
 pub use crate::qa_farm::{
     BISECT_REPORT_JSON_FILE_NAME, BISECT_REPORT_JSON_SCHEMA_VERSION, BISECT_REPORT_MD_FILE_NAME,
     BisectCheckpoint, DEFAULT_MAX_REPRO_ARTIFACTS_PER_SCENARIO,
@@ -1832,6 +1842,9 @@ pub const EXIT_ASSET_AUDIT_MALFORMED: u8 = 179;
 pub const EXIT_MOD_COMPAT_CONFLICT: u8 = 180;
 pub const EXIT_MOD_COMPAT_IO_ERROR: u8 = 181;
 pub const EXIT_MOD_COMPAT_MALFORMED: u8 = 182;
+pub const EXIT_PERF_GATE_REGRESSION: u8 = 183;
+pub const EXIT_PERF_GATE_SCHEMA_MISMATCH: u8 = 184;
+pub const EXIT_PERF_GATE_INVALID_INPUT: u8 = 185;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2596,6 +2609,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    PerfGateRegression {
+        code: &'static str,
+        report: String,
+    },
+    PerfGateSchemaMismatch {
+        code: &'static str,
+        report: String,
+    },
+    PerfGateInvalidInput {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2923,6 +2948,9 @@ impl HubError {
             Self::ModCompatConflict { .. } => EXIT_MOD_COMPAT_CONFLICT,
             Self::ModCompatIoError { .. } => EXIT_MOD_COMPAT_IO_ERROR,
             Self::ModCompatMalformed { .. } => EXIT_MOD_COMPAT_MALFORMED,
+            Self::PerfGateRegression { .. } => EXIT_PERF_GATE_REGRESSION,
+            Self::PerfGateSchemaMismatch { .. } => EXIT_PERF_GATE_SCHEMA_MISMATCH,
+            Self::PerfGateInvalidInput { .. } => EXIT_PERF_GATE_INVALID_INPUT,
         }
     }
 }
@@ -3110,7 +3138,10 @@ impl fmt::Display for HubError {
             | Self::AssetAuditMalformed { report, .. }
             | Self::ModCompatConflict { report, .. }
             | Self::ModCompatIoError { report, .. }
-            | Self::ModCompatMalformed { report, .. } => {
+            | Self::ModCompatMalformed { report, .. }
+            | Self::PerfGateRegression { report, .. }
+            | Self::PerfGateSchemaMismatch { report, .. }
+            | Self::PerfGateInvalidInput { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -3183,6 +3214,7 @@ where
         "asset-audit" => crate::asset_audit_cli::run_asset_audit(rest),
         "asset-graph-audit" => crate::asset_graph_audit_cli::run_asset_graph_audit(rest),
         "mod-compat-matrix" => crate::mod_compat_matrix_cli::run_mod_compat_matrix(rest),
+        "perf-gate" => crate::perf_regression_gate_cli::run_perf_gate(rest),
         "snapshot-diff" => crate::snapshot_diff_cli::run_snapshot_diff(rest),
         "examples" => run_examples(rest),
         "doctor" => run_doctor(rest, false),
@@ -3358,6 +3390,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub asset-audit <project_dir> [--strict-orphans] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub asset-graph-audit <manifest_path> [--max-budget-bytes <bytes>] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub mod-compat-matrix <mods_dir> [--fail-on-overlap] [--format text|markdown|json] [--markdown] [--json]",
+        "  unbound-engine-hub perf-gate <baseline.json> <candidate.json> [--policy <path>] [--format json|text] [--json]",
         "  unbound-engine-hub snapshot-diff <base_snapshot> <target_snapshot> [--format text|markdown|json] [--markdown] [--json] [--fail-on-diff]",
         "  unbound-engine-hub examples [--json]",
         "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
@@ -5314,6 +5347,7 @@ mod tests {
         EXIT_NARRATIVE_QUEST_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         EXIT_NARRATIVE_QUEST_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_NAV_BAKE_FAILED,
         EXIT_NAV_VERIFY_FAILED, EXIT_OK, EXIT_PACKAGE_FAILED, EXIT_PACKAGE_TAMPERED,
+        EXIT_PERF_GATE_INVALID_INPUT, EXIT_PERF_GATE_REGRESSION, EXIT_PERF_GATE_SCHEMA_MISMATCH,
         EXIT_QA_FARM_BISECT_FAILED, EXIT_QA_FARM_CONFIG_INVALID, EXIT_QA_FARM_MATRIX_FAILED,
         EXIT_RELOAD_PLAN_FAILED, EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED,
         EXIT_REPLAY_PROFILE_ANOMALY, EXIT_REPLAY_PROFILE_IO_ERROR, EXIT_REPLAY_PROFILE_MALFORMED,
@@ -5705,6 +5739,9 @@ mod tests {
             EXIT_MOD_COMPAT_CONFLICT,
             EXIT_MOD_COMPAT_IO_ERROR,
             EXIT_MOD_COMPAT_MALFORMED,
+            EXIT_PERF_GATE_REGRESSION,
+            EXIT_PERF_GATE_SCHEMA_MISMATCH,
+            EXIT_PERF_GATE_INVALID_INPUT,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
