@@ -11,6 +11,7 @@ pub mod graph_runtime;
 pub mod graph_schema;
 pub mod graph_validator;
 pub mod ik;
+pub mod inertialize;
 pub mod mixer;
 pub mod plugin;
 pub mod pose;
@@ -75,6 +76,10 @@ pub use graph_validator::{
     W_AG_AMBIGUOUS_PRIORITY, W_AG_UNREACHABLE_STATE, validate_anim_graph,
 };
 pub use ik::{TwoBoneIkInput, TwoBoneIkSolution, solve_two_bone_ik};
+pub use inertialize::{
+    InertializeCurve, Inertializer, JointVelocity, apply_axis_angle_offset, blake3_pose_hash,
+    shortest_arc_axis_angle,
+};
 pub use mixer::{
     AnimationLayer, AnimationPlayer, BoneMask, ClipPlayback, FiredAnimationEvent, LayerBlendMode,
     PlaybackMode, PoseEvalScratch, blend_poses_additive, blend_poses_additive_into,
