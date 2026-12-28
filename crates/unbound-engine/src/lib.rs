@@ -3,6 +3,7 @@ pub mod bridge;
 pub mod crash_blackbox;
 pub mod debug_viz;
 pub mod event_blueprint;
+pub mod frame_pacing_watchdog;
 pub mod game_host;
 pub mod i18n_bridge;
 pub mod i18n_font_fallback_delta_patch_runtime_bridge;
@@ -124,6 +125,12 @@ pub use event_blueprint::{
     W_BP_CASCADE_BUDGET_EXCEEDED, compile_event_blueprint, compute_blueprint_structure_hash,
     dispatch_blueprint_commands_to_world, parse_event_blueprint_ron,
     project_blackboard_to_anim_graph, validate_event_blueprint,
+};
+pub use frame_pacing_watchdog::{
+    BreakerState, BudgetValidationError, FRAME_PACING_WATCHDOG_DOMAIN,
+    FRAME_PACING_WATCHDOG_PARTICIPANT_NAME, FRAME_PACING_WATCHDOG_SCHEMA_VERSION,
+    FramePacingWatchdog, SubsystemBreaker, SubsystemFrameSample, SubsystemKey, WatchdogBudget,
+    WatchdogDecision, WatchdogError,
 };
 pub use game_host::{
     DEFAULT_GAME_CRASH_DIR_ENV, DEFAULT_GAME_CRASH_PRESET, DEFAULT_GAME_WINDOW_HEIGHT,
