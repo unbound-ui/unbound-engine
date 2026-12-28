@@ -12,6 +12,7 @@ mod i18n_font_fallback_store_cli;
 mod i18n_glossary_term_store_cli;
 mod i18n_locale_catalog_delta_patch_store_cli;
 mod i18n_locale_pref_store_cli;
+mod i18n_plural_rule_delta_patch_store_cli;
 mod i18n_variant_audit_cli;
 mod i18n_variant_delta_patch_store_cli;
 mod i18n_variant_store_cli;
@@ -324,6 +325,59 @@ pub use crate::i18n_locale_pref_store_cli::{
     serialize_i18n_locale_pref_journal_to_canonical_ron,
     serialize_i18n_locale_pref_to_canonical_json, serialize_i18n_locale_pref_to_canonical_ron,
     validate_bcp47_locale, verify_i18n_locale_pref_store_cli,
+};
+pub use crate::i18n_plural_rule_delta_patch_store_cli::{
+    ApplyBaselineError, I18N_PLURAL_RULE_DELTA_PATCH_ACTIVE_FILE_NAME,
+    I18N_PLURAL_RULE_DELTA_PATCH_AUDIT_CHAIN_DIGEST_DOMAIN,
+    I18N_PLURAL_RULE_DELTA_PATCH_BACKUP_SUFFIX,
+    I18N_PLURAL_RULE_DELTA_PATCH_BASELINE_DIGEST_DOMAIN,
+    I18N_PLURAL_RULE_DELTA_PATCH_CONTENT_DIGEST_DOMAIN,
+    I18N_PLURAL_RULE_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    I18N_PLURAL_RULE_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    I18N_PLURAL_RULE_DELTA_PATCH_DIFF_DIGEST_DOMAIN, I18N_PLURAL_RULE_DELTA_PATCH_FILE_EXTENSION,
+    I18N_PLURAL_RULE_DELTA_PATCH_GENESIS_AUDIT_HASH_HEX,
+    I18N_PLURAL_RULE_DELTA_PATCH_HISTORY_DIR_NAME, I18N_PLURAL_RULE_DELTA_PATCH_MAX_AUDIT_FINDINGS,
+    I18N_PLURAL_RULE_DELTA_PATCH_MAX_CONTRACTS, I18N_PLURAL_RULE_DELTA_PATCH_MAX_DELTAS,
+    I18N_PLURAL_RULE_DELTA_PATCH_MAX_HISTORY_LIMIT, I18N_PLURAL_RULE_DELTA_PATCH_MAX_LOCALES,
+    I18N_PLURAL_RULE_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    I18N_PLURAL_RULE_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    I18N_PLURAL_RULE_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    I18N_PLURAL_RULE_DELTA_PATCH_QUARANTINE_SUFFIX, I18N_PLURAL_RULE_DELTA_PATCH_SCHEMA_VERSION,
+    I18N_PLURAL_RULE_DELTA_PATCH_STORE_CLI_JSON_SCHEMA_VERSION,
+    I18N_PLURAL_RULE_DELTA_PATCH_STORE_DIR_NAME, I18N_PLURAL_RULE_DELTA_PATCH_TEMP_SUFFIX,
+    I18nLocalePluralRuleDelta, I18nLocalePluralRuleSet, I18nPluralBaseLocaleDelta,
+    I18nPluralCategory, I18nPluralIntRange, I18nPluralMetadataDelta, I18nPluralModuloCondition,
+    I18nPluralPlaceholderContract, I18nPluralPlaceholderContractDelta,
+    I18nPluralPlaceholderSlotSpec, I18nPluralPlaceholderValueType, I18nPluralPredicateClause,
+    I18nPluralProtectedPrefixDelta, I18nPluralProtectedPrefixOpKind,
+    I18nPluralRuleBaselineSnapshot, I18nPluralRuleBranch, I18nPluralRuleDeltaApprovalOptions,
+    I18nPluralRuleDeltaAuditFinding, I18nPluralRuleDeltaAuditSeverity, I18nPluralRuleDeltaOpKind,
+    I18nPluralRuleDeltaPatchBuildParams, I18nPluralRuleDeltaPatchDiffEntry,
+    I18nPluralRuleDeltaPatchDiffKind, I18nPluralRuleDeltaPatchSnapshot,
+    I18nPluralRuleDeltaPatchStats, I18nPluralRuleDeltaPatchStoreAuditOptions,
+    I18nPluralRuleDeltaPatchStoreAuditReport, I18nPluralRuleDeltaPatchStoreDiffOptions,
+    I18nPluralRuleDeltaPatchStoreDiffReport, I18nPluralRuleDeltaPatchStoreFileCheck,
+    I18nPluralRuleDeltaPatchStoreInspectOptions, I18nPluralRuleDeltaPatchStoreInspectReport,
+    I18nPluralRuleDeltaPatchStoreIntegrityStatus, I18nPluralRuleDeltaPatchStoreOutputFormat,
+    I18nPluralRuleDeltaPatchStoreQuarantineOptions, I18nPluralRuleDeltaPatchStoreQuarantineReport,
+    I18nPluralRuleDeltaPatchStoreReplayOptions, I18nPluralRuleDeltaPatchStoreReplayReport,
+    I18nPluralRuleDeltaPatchStoreRollbackOptions, I18nPluralRuleDeltaPatchStoreRollbackReport,
+    I18nPluralRuleDeltaPatchStoreVerifyOptions, I18nPluralRuleDeltaPatchStoreVerifyReport,
+    I18nPluralRuleDeltaPatchSummary, I18nPluralRuleDeltaPreflightAudit,
+    I18nPluralRuleDeltaPreflightVerdict, audit_i18n_plural_rule_delta_patch_store_cli,
+    compute_i18n_plural_rule_delta_patch_diff, diff_i18n_plural_rule_delta_patch_store_cli,
+    i18n_plural_rule_delta_patch_history_file_name, i18n_plural_rule_delta_patch_store_usage_text,
+    inspect_i18n_plural_rule_delta_patch_store_cli, parse_i18n_plural_rule_baseline_auto_str,
+    parse_i18n_plural_rule_baseline_from_ron, parse_i18n_plural_rule_delta_patch_history_sequence,
+    parse_i18n_plural_rule_snapshot_from_ron, quarantine_i18n_plural_rule_delta_patch_store_cli,
+    replay_i18n_plural_rule_delta_patch_store_cli, rollback_i18n_plural_rule_delta_patch_store_cli,
+    run_i18n_plural_rule_delta_patch_store_subcommand, save_i18n_plural_rule_delta_patch_snapshot,
+    serialize_i18n_plural_rule_baseline_to_canonical_ron,
+    serialize_i18n_plural_rule_snapshot_to_canonical_ron, validate_i18n_plural_contract_key,
+    validate_i18n_plural_locale_tag, validate_i18n_plural_placeholder_name,
+    validate_i18n_plural_protected_prefix, validate_i18n_plural_rule_approval_token,
+    validate_i18n_plural_rule_delta_patch_id, verify_i18n_plural_rule_delta_patch_store_cli,
+    write_i18n_plural_rule_delta_patch_atomic_lf,
 };
 pub use crate::i18n_variant_audit_cli::{
     CustomFallbackChainAssetOutcome, CustomFallbackChainAuditReport,
@@ -1494,6 +1548,12 @@ pub const EXIT_MOD_SAVE_POLICY_BLOCKED: u8 = 150;
 pub const EXIT_MOD_SAVE_POLICY_DEGRADED_OR_INVALID: u8 = 151;
 /// Mod 存档兼容策略 CLI 输入、IO、解析或参数错误退出码。
 pub const EXIT_MOD_SAVE_POLICY_IO_OR_FORMAT_ERROR: u8 = 152;
+/// 复数规则增量补丁存储完整性、BLAKE3 摘要或审计链校验失败退出码。
+pub const EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 153;
+/// 复数规则增量补丁存储预检审计、受保护 `base_locale`/前缀或差异门禁阻断退出码。
+pub const EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 154;
+/// 复数规则增量补丁存储 IO、参数、格式或目标读写错误退出码。
+pub const EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 155;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2126,6 +2186,21 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    /// 复数规则增量补丁存储完整性、摘要或审计链校验失败（退出码 `153`）。
+    I18nPluralRuleDeltaPatchStoreVerifyFailed {
+        code: &'static str,
+        report: String,
+    },
+    /// 复数规则增量补丁存储预检审计或受保护策略门禁阻断（退出码 `154`）。
+    I18nPluralRuleDeltaPatchStoreAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    /// 复数规则增量补丁存储 IO、参数或格式错误（退出码 `155`）。
+    I18nPluralRuleDeltaPatchStoreIoOrFormatError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2399,6 +2474,15 @@ impl HubError {
             Self::ModSavePolicyBlocked { .. } => EXIT_MOD_SAVE_POLICY_BLOCKED,
             Self::ModSavePolicyDegradedOrInvalid { .. } => EXIT_MOD_SAVE_POLICY_DEGRADED_OR_INVALID,
             Self::ModSavePolicyIoOrFormatError { .. } => EXIT_MOD_SAVE_POLICY_IO_OR_FORMAT_ERROR,
+            Self::I18nPluralRuleDeltaPatchStoreVerifyFailed { .. } => {
+                EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_VERIFY_FAILED
+            }
+            Self::I18nPluralRuleDeltaPatchStoreAuditViolation { .. } => {
+                EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_AUDIT_VIOLATION
+            }
+            Self::I18nPluralRuleDeltaPatchStoreIoOrFormatError { .. } => {
+                EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
+            }
         }
     }
 }
@@ -2556,7 +2640,10 @@ impl fmt::Display for HubError {
             | Self::I18nLocalePrefStoreIoOrFormatError { report, .. }
             | Self::ModSavePolicyBlocked { report, .. }
             | Self::ModSavePolicyDegradedOrInvalid { report, .. }
-            | Self::ModSavePolicyIoOrFormatError { report, .. } => {
+            | Self::ModSavePolicyIoOrFormatError { report, .. }
+            | Self::I18nPluralRuleDeltaPatchStoreVerifyFailed { report, .. }
+            | Self::I18nPluralRuleDeltaPatchStoreAuditViolation { report, .. }
+            | Self::I18nPluralRuleDeltaPatchStoreIoOrFormatError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -2745,6 +2832,9 @@ where
         "i18n-locale-pref-store" => {
             crate::i18n_locale_pref_store_cli::run_i18n_locale_pref_store_subcommand(rest)
         }
+        "i18n-plural-rule-delta-patch-store" => {
+            crate::i18n_plural_rule_delta_patch_store_cli::run_i18n_plural_rule_delta_patch_store_subcommand(rest)
+        }
         "mod-save-policy" => crate::mod_save_policy_cli::run_mod_save_policy_subcommand(rest),
         "narrative-checkpoint" => {
             crate::narrative_checkpoint_cli::run_narrative_checkpoint_subcommand(rest)
@@ -2838,6 +2928,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-variant-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--fail-on-audit-regression] [--fail-on-blocked] [--fail-on-payload-increase] [--require-clean] [--fail-on-warnings] [--max-findings <usize>] [--max-payload-bytes <u64>] [--disallow-fallback-changes] [--disallow-default-locale-change] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-locale-catalog-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>|--from-seq <seq>] [--to <seq>|--to-seq <seq>] [--fail-on-change] [--fail-on-removed] [--fail-on-protected-change] [--fail-on-placeholder-drift] [--fail-on-audit-regression] [--fail-on-blocked] [--require-clean] [--fail-on-warnings] [--disallow-protected-change] [--disallow-placeholder-drift] [--disallow-locale-change] [--disallow-fallback-locale-change] [--disallow-catalog-id-change] [--max-findings <usize>] [--max-char-width <u32>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-locale-pref-store <inspect|verify|diff|audit|recover> [OPTIONS]",
+        "  unbound-engine-hub i18n-plural-rule-delta-patch-store <inspect|verify|diff|audit|replay|rollback|quarantine> (<store_dir> | --store <store_dir>) [OPTIONS]",
         "  unbound-engine-hub mod-save-policy <evaluate-slot|evaluate-dir|evaluate-audit|quarantine-generate|quarantine-verify|summary> [OPTIONS]",
         "  unbound-engine-hub narrative-checkpoint <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <gen>] [--to <gen>] [--dry-run] [--max-checkpoints <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-dialogue-state <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
@@ -4666,8 +4757,11 @@ mod tests {
         EXIT_I18N_LOCALE_CATALOG_DELTA_PATCH_STORE_VERIFY_FAILED,
         EXIT_I18N_LOCALE_PREF_STORE_AUDIT_VIOLATION,
         EXIT_I18N_LOCALE_PREF_STORE_IO_OR_FORMAT_ERROR, EXIT_I18N_LOCALE_PREF_STORE_VERIFY_FAILED,
-        EXIT_I18N_VARIANT_AUDIT_CONFLICT, EXIT_I18N_VARIANT_AUDIT_COVERAGE,
-        EXIT_I18N_VARIANT_AUDIT_FAILED, EXIT_I18N_VARIANT_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+        EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_I18N_VARIANT_AUDIT_CONFLICT,
+        EXIT_I18N_VARIANT_AUDIT_COVERAGE, EXIT_I18N_VARIANT_AUDIT_FAILED,
+        EXIT_I18N_VARIANT_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_I18N_VARIANT_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         EXIT_I18N_VARIANT_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_I18N_VARIANT_STORE_CORRUPTED,
         EXIT_I18N_VARIANT_STORE_FAILED, EXIT_I18N_VARIANT_STORE_NOT_FOUND, EXIT_INVALID_ARGS,
@@ -5075,6 +5169,9 @@ mod tests {
             EXIT_MOD_SAVE_POLICY_BLOCKED,
             EXIT_MOD_SAVE_POLICY_DEGRADED_OR_INVALID,
             EXIT_MOD_SAVE_POLICY_IO_OR_FORMAT_ERROR,
+            EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_VERIFY_FAILED,
+            EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+            EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {

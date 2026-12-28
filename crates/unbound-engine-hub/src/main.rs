@@ -193,6 +193,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModSavePolicyBlocked { report, .. }
         | HubError::ModSavePolicyDegradedOrInvalid { report, .. }
         | HubError::ModSavePolicyIoOrFormatError { report, .. }
+        | HubError::I18nPluralRuleDeltaPatchStoreVerifyFailed { report, .. }
+        | HubError::I18nPluralRuleDeltaPatchStoreAuditViolation { report, .. }
+        | HubError::I18nPluralRuleDeltaPatchStoreIoOrFormatError { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
