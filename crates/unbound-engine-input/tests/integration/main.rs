@@ -4,6 +4,7 @@ mod aim_assist_magnetism_filter;
 mod analog_deadzone_calibrator;
 mod boundary_and_determinism_stress;
 mod camera_orbit_damping_filter_tests;
+mod chord_macro_sequence_recognizer;
 mod chord_rebind_focus;
 mod chord_sequence_matcher;
 mod gesture_radial_swipe_classifier;
