@@ -1066,3 +1066,9 @@ pub use asset_mount_override_resolver::{
     ASSET_MOUNT_OVERRIDE_RESOLVER_STATE_HASH_DOMAIN, AssetMountOverrideResolver, MountEntryKind,
     MountOverrideError, MountResolverConfig, MountSourceId, MountSourceSpec, ResolvedAssetMount,
 };
+
+pub mod asset_bundle_delta_diff_planner;
+pub use asset_bundle_delta_diff_planner::{
+    ASSET_BUNDLE_DELTA_DIFF_PLANNER_STATE_HASH_DOMAIN, AssetBundleDeltaDiffPlanner,
+    AssetBundleEntry, BundleDeltaError, BundleDeltaPlan, DeltaAction, DeltaBatch,
+};

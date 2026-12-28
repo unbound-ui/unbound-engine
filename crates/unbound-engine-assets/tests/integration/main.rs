@@ -1,5 +1,6 @@
 mod adr0008_cas_and_hot_reload_tx;
 mod adversarial_assets;
+mod asset_bundle_delta_diff_planner_tests;
 mod asset_cook_cache;
 mod asset_gc_planner;
 mod asset_lod_tier_budget_planner;
