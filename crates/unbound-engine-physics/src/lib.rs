@@ -2,6 +2,7 @@ pub mod buoyancy_drag;
 pub mod ccd_batch_query;
 pub mod contact_impulse_router;
 pub mod determinism;
+pub mod explosion_blast_occlusion_solver;
 pub mod fracture_debris_budget;
 pub mod joints;
 pub mod kcc;
@@ -51,6 +52,13 @@ pub use determinism::{
     DeterminismGuardError, det_acos, det_atan2, det_cos, det_extract_twist_angle,
     det_quat_from_axis_angle, det_sin, det_sqrt, is_enhanced_determinism_enabled,
     verify_feature_combination,
+};
+pub use explosion_blast_occlusion_solver::{
+    BLAST_BPS_SCALE, BlastFalloffCurve, BlastImpulseOutput, BlastSolveSummary, BlastSpec,
+    BlastTargetCandidate, DEFAULT_MAX_AFFECTED_TARGETS_CAP, DEFAULT_MAX_DELTA_VELOCITY_MM_S,
+    DEFAULT_MAX_IMPULSE_NS_MILLI, DEFAULT_MIN_MASS_GRAMS,
+    EXPLOSION_BLAST_OCCLUSION_SOLVER_HASH_DOMAIN, ExplosionBlastOcclusionSolver,
+    ExplosionBlastSolverConfig, combine_effective_scale_bps, evaluate_blast_falloff_bps,
 };
 pub use fracture_debris_budget::{
     DEFAULT_CATEGORY_MAX_DEBRIS, DEFAULT_MAX_TOTAL_DEBRIS, DEFAULT_SLEEP_CONSECUTIVE_TICKS,
