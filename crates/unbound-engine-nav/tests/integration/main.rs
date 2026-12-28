@@ -19,6 +19,7 @@ mod crowd_orca;
 mod dynamic_obstacle;
 mod e2_nav_bake_integrity;
 mod e4_time_machine_avoidance_carving;
+mod nav_jump_link_reservation_tests;
 mod off_mesh_link;
 mod path_corridor;
 mod patrol_route_scheduler;
