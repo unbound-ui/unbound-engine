@@ -6,6 +6,7 @@ mod foot_locking_solver_tests;
 mod hit_reaction_impulse_blender;
 mod look_at_aim_solver_tests;
 mod motion_matching_tests;
+mod motion_warp_target_aligner_tests;
 mod perf_zero_alloc;
 mod pose_lod_update_budgeter_tests;
 mod root_motion_timeline_tests;
