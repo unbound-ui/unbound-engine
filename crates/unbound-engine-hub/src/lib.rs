@@ -63,6 +63,7 @@ mod replay_diff;
 mod replay_mod_audit;
 mod replay_profile_cli;
 mod replay_verify_cli;
+mod save_migration_audit_cli;
 mod scaffold;
 mod snapshot_diff_cli;
 mod stress;
@@ -1593,6 +1594,17 @@ pub use crate::replay_verify_cli::{
     ReplayVerifySeverity, replay_verify_usage_text, verify_replay_batch_bytes,
     verify_replay_batch_path,
 };
+pub use crate::save_migration_audit_cli::{
+    AuditSeverity, MAX_LOSSY_FIELDS_PER_STEP, MAX_MIGRATION_FIXTURES, MAX_MIGRATION_STEPS,
+    MAX_SAVE_MIGRATION_AUDIT_FILE_BYTES, MAX_SAVE_MIGRATION_AUDIT_PARSE_DEPTH, MAX_VERSION_SPAN,
+    MigrationAuditFinding, MigrationAuditManifest, MigrationStepSpec,
+    SAVE_MIGRATION_AUDIT_REPORT_HASH_DOMAIN, SAVE_MIGRATION_AUDIT_SCHEMA_VERSION, SaveFixtureCase,
+    SaveMigrationAuditError, SaveMigrationAuditExitCode, SaveMigrationAuditInputFormat,
+    SaveMigrationAuditOutputFormat, SaveMigrationAuditReport, evaluate_save_migration_audit,
+    evaluate_save_migration_audit_path, load_save_migration_audit_manifest_from_path,
+    parse_save_migration_audit_manifest_auto, parse_save_migration_audit_manifest_json,
+    parse_save_migration_audit_manifest_ron, save_migration_audit_usage_text,
+};
 pub use crate::scaffold::{
     MAX_TARGET_PATH_BYTES, STARTER_RUST_TOOLCHAIN_TOML, ScaffoldFailure, ScaffoldOptions,
     ScaffoldReport, ScaffoldTemplate, sanitize_project_name, scaffold_project,
@@ -1872,6 +1884,9 @@ pub const EXIT_ASSET_GC_AUDIT_INVALID_INPUT: u8 = 188;
 pub const EXIT_MOD_I18N_GATE_PASSED: u8 = 189;
 pub const EXIT_MOD_I18N_GATE_VIOLATION: u8 = 190;
 pub const EXIT_MOD_I18N_GATE_INVALID_INPUT: u8 = 191;
+pub const EXIT_SAVE_MIGRATION_AUDIT_INVALID_INPUT: u8 = 192;
+pub const EXIT_SAVE_MIGRATION_AUDIT_GRAPH_VIOLATION: u8 = 193;
+pub const EXIT_SAVE_MIGRATION_AUDIT_FIXTURE_FAILED: u8 = 194;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2672,6 +2687,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    SaveMigrationAuditInvalidInput {
+        code: &'static str,
+        report: String,
+    },
+    SaveMigrationAuditGraphViolation {
+        code: &'static str,
+        report: String,
+    },
+    SaveMigrationAuditFixtureFailed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -3008,6 +3035,13 @@ impl HubError {
             Self::ModI18nGatePassed { .. } => EXIT_MOD_I18N_GATE_PASSED,
             Self::ModI18nGateViolation { .. } => EXIT_MOD_I18N_GATE_VIOLATION,
             Self::ModI18nGateInvalidInput { .. } => EXIT_MOD_I18N_GATE_INVALID_INPUT,
+            Self::SaveMigrationAuditInvalidInput { .. } => EXIT_SAVE_MIGRATION_AUDIT_INVALID_INPUT,
+            Self::SaveMigrationAuditGraphViolation { .. } => {
+                EXIT_SAVE_MIGRATION_AUDIT_GRAPH_VIOLATION
+            }
+            Self::SaveMigrationAuditFixtureFailed { .. } => {
+                EXIT_SAVE_MIGRATION_AUDIT_FIXTURE_FAILED
+            }
         }
     }
 }
@@ -3204,7 +3238,10 @@ impl fmt::Display for HubError {
             | Self::AssetGcAuditInvalidInput { report, .. }
             | Self::ModI18nGatePassed { report, .. }
             | Self::ModI18nGateViolation { report, .. }
-            | Self::ModI18nGateInvalidInput { report, .. } => {
+            | Self::ModI18nGateInvalidInput { report, .. }
+            | Self::SaveMigrationAuditInvalidInput { report, .. }
+            | Self::SaveMigrationAuditGraphViolation { report, .. }
+            | Self::SaveMigrationAuditFixtureFailed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -3280,6 +3317,7 @@ where
         "mod-compat-matrix" => crate::mod_compat_matrix_cli::run_mod_compat_matrix(rest),
         "perf-gate" => crate::perf_regression_gate_cli::run_perf_gate(rest),
         "snapshot-diff" => crate::snapshot_diff_cli::run_snapshot_diff(rest),
+        "save-migration-audit" => crate::save_migration_audit_cli::run_save_migration_audit(rest),
         "examples" => run_examples(rest),
         "doctor" => run_doctor(rest, false),
         "preflight" => run_doctor(rest, true),
@@ -3458,6 +3496,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub mod-compat-matrix <mods_dir> [--fail-on-overlap] [--format text|markdown|json] [--markdown] [--json]",
         "  unbound-engine-hub perf-gate <baseline.json> <candidate.json> [--policy <path>] [--format json|text] [--json]",
         "  unbound-engine-hub snapshot-diff <base_snapshot> <target_snapshot> [--format text|markdown|json] [--markdown] [--json] [--fail-on-diff]",
+        "  unbound-engine-hub save-migration-audit <manifest_path> [--input-format auto|json|ron] [--format json|text|markdown] [--json] [--markdown] [--output <path>]",
         "  unbound-engine-hub examples [--json]",
         "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub preflight [<project_root>] [--assets <dir>] [--mode dev|ship-cook] [--json]",
