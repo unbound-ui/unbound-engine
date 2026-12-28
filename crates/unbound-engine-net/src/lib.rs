@@ -7,6 +7,7 @@ pub mod interest_management;
 pub mod lag_compensation;
 pub mod prediction_window;
 pub mod protocol;
+pub mod reliable_ordered_channel;
 pub mod rollback_snapshot;
 pub mod session;
 pub mod snapshot_ring;
@@ -92,6 +93,15 @@ pub use prediction_window::{
 };
 pub use protocol::{
     ChecksumHeartbeat, InputAckEntry, LayeredChecksumExchange, NetPacket, RedundantInputPacket,
+};
+pub use reliable_ordered_channel::{
+    ChannelAckState, ChannelConfig, ChannelError, ChannelEvent, ChannelHealth, ChannelId,
+    ChannelStats, DEFAULT_MAX_CHANNELS, DEFAULT_MAX_PAYLOAD_BYTES, DEFAULT_MAX_RETRANSMITS,
+    DEFAULT_MTU_FRAGMENT_BYTES, DEFAULT_RECV_WINDOW_SIZE, DEFAULT_RTO_TICKS,
+    DEFAULT_SEND_WINDOW_SIZE, FragmentIndex, MAX_ALLOWED_CHANNELS, MAX_ALLOWED_MTU_FRAGMENT_BYTES,
+    MAX_ALLOWED_PAYLOAD_BYTES, MAX_ALLOWED_RETRANSMITS, MAX_ALLOWED_RTO_TICKS,
+    MAX_ALLOWED_WINDOW_SIZE, MessageSeq, RELIABLE_ORDERED_CHANNEL_HASH_DOMAIN, ReceiveOutcome,
+    ReliableOrderedChannelMux, RetransmitBatch, WirePacket,
 };
 pub use rollback_snapshot::{
     CompressedRollbackSnapshotRing, DEFAULT_KEYFRAME_INTERVAL, DEFAULT_MAX_ROLLBACK_SNAPSHOT_BYTES,
