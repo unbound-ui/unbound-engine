@@ -14,6 +14,7 @@ mod i18n_locale_catalog_delta_patch_store;
 mod i18n_locale_pref_store;
 mod i18n_plural_rule_delta_patch_store;
 mod i18n_ron_bundle;
+mod i18n_subtitle_timing_delta_patch_store;
 mod i18n_variant_delta_patch_store;
 mod i18n_variant_store;
 mod mod_capability_policy_patch_store;

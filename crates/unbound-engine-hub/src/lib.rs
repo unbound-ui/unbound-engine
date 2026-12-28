@@ -23,6 +23,7 @@ pub mod mod_capability_policy_store_cli;
 mod mod_cli;
 mod mod_delta_bundle_cli;
 mod mod_dependency_lock_patch_store_cli;
+mod mod_hot_reload_plan_delta_patch_store_cli;
 mod mod_i18n_cli;
 mod mod_i18n_overlay_delta_patch_store_cli;
 mod mod_load_order_delta_patch_store_cli;
@@ -552,6 +553,73 @@ pub use crate::mod_dependency_lock_patch_store_cli::{
     parse_mod_dependency_lock_patch_history_sequence, parse_mod_dependency_lock_patch_snapshot_str,
     prune_mod_dependency_lock_patch_store_cli, save_mod_dependency_lock_patch_snapshot,
     validate_mod_id, validate_mod_version, verify_mod_dependency_lock_patch_store_cli,
+};
+pub use crate::mod_hot_reload_plan_delta_patch_store_cli::{
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_ACTIVE_FILE_NAME,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_AUDIT_CHAIN_DIGEST_DOMAIN,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_BACKUP_SUFFIX,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_BASELINE_DIGEST_DOMAIN,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_CONTENT_DIGEST_DOMAIN,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_DEFAULT_MAX_HISTORY,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_DEFAULT_MAX_QUARANTINE,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_FILE_EXTENSION,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_GENESIS_AUDIT_HASH_HEX,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_HISTORY_DIR_NAME,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_MAX_ASSETS_PER_STEP,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_MAX_AUDIT_FINDINGS, MOD_HOT_RELOAD_PLAN_DELTA_PATCH_MAX_DELTAS,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_MAX_DEPS_PER_STEP,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_MAX_HISTORY_LIMIT,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_MAX_MOUNT_EDGES,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_MAX_PAYLOAD_BYTES,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_MAX_QUARANTINE_LIMIT,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_MAX_STAGES,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_MAX_STEPS_PER_STAGE,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_QUARANTINE_DIR_NAME,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_QUARANTINE_SUFFIX,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_SCHEMA_VERSION,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_CLI_JSON_SCHEMA_VERSION,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_DIR_NAME, MOD_HOT_RELOAD_PLAN_DELTA_PATCH_TEMP_SUFFIX,
+    ModHotReloadPlanApplyError, ModHotReloadPlanBaselineSnapshot, ModHotReloadPlanCheckpointPolicy,
+    ModHotReloadPlanCheckpointPolicyDelta, ModHotReloadPlanDeltaApprovalOptions,
+    ModHotReloadPlanDeltaAuditFinding, ModHotReloadPlanDeltaAuditSeverity,
+    ModHotReloadPlanDeltaOpKind, ModHotReloadPlanDeltaPatchBuildParams,
+    ModHotReloadPlanDeltaPatchDiffEntry, ModHotReloadPlanDeltaPatchDiffKind,
+    ModHotReloadPlanDeltaPatchSnapshot, ModHotReloadPlanDeltaPatchStats,
+    ModHotReloadPlanDeltaPatchStoreAuditOptions, ModHotReloadPlanDeltaPatchStoreAuditReport,
+    ModHotReloadPlanDeltaPatchStoreDiffOptions, ModHotReloadPlanDeltaPatchStoreDiffReport,
+    ModHotReloadPlanDeltaPatchStoreFileCheck, ModHotReloadPlanDeltaPatchStoreInspectOptions,
+    ModHotReloadPlanDeltaPatchStoreInspectReport, ModHotReloadPlanDeltaPatchStoreIntegrityStatus,
+    ModHotReloadPlanDeltaPatchStoreOutputFormat, ModHotReloadPlanDeltaPatchStoreQuarantineOptions,
+    ModHotReloadPlanDeltaPatchStoreQuarantineReport, ModHotReloadPlanDeltaPatchStoreReplayOptions,
+    ModHotReloadPlanDeltaPatchStoreReplayReport, ModHotReloadPlanDeltaPatchStoreRollbackOptions,
+    ModHotReloadPlanDeltaPatchStoreRollbackReport, ModHotReloadPlanDeltaPatchStoreVerifyOptions,
+    ModHotReloadPlanDeltaPatchStoreVerifyReport, ModHotReloadPlanDeltaPatchSummary,
+    ModHotReloadPlanDeltaPreflightAudit, ModHotReloadPlanDeltaPreflightVerdict,
+    ModHotReloadPlanExecutionStrategy, ModHotReloadPlanMountEdge, ModHotReloadPlanMountEdgeDelta,
+    ModHotReloadPlanProtectedModDelta, ModHotReloadPlanProtectedOpKind,
+    ModHotReloadPlanProtectedStageDelta, ModHotReloadPlanStageDelta, ModHotReloadPlanStagePhase,
+    ModHotReloadPlanStageSpec, ModHotReloadPlanStepKind, ModHotReloadPlanStepSpec,
+    ModHotReloadPlanStrategyDelta, StepDagError, audit_mod_hot_reload_plan_delta_patch_store_cli,
+    compute_mod_hot_reload_plan_delta_patch_diff, diff_mod_hot_reload_plan_delta_patch_store_cli,
+    inspect_mod_hot_reload_plan_delta_patch_store_cli,
+    mod_hot_reload_plan_delta_patch_history_file_name,
+    mod_hot_reload_plan_delta_patch_store_usage_text, parse_mod_hot_reload_plan_baseline_auto_str,
+    parse_mod_hot_reload_plan_baseline_from_ron,
+    parse_mod_hot_reload_plan_delta_patch_history_sequence,
+    parse_mod_hot_reload_plan_snapshot_from_ron,
+    quarantine_mod_hot_reload_plan_delta_patch_store_cli,
+    replay_mod_hot_reload_plan_delta_patch_store_cli,
+    rollback_mod_hot_reload_plan_delta_patch_store_cli,
+    run_mod_hot_reload_plan_delta_patch_store_subcommand,
+    save_mod_hot_reload_plan_delta_patch_snapshot,
+    serialize_mod_hot_reload_plan_baseline_to_canonical_ron,
+    serialize_mod_hot_reload_plan_snapshot_to_canonical_ron,
+    validate_mod_hot_reload_plan_approval_token, validate_mod_hot_reload_plan_delta_patch_id,
+    validate_mod_hot_reload_plan_id, validate_mod_hot_reload_plan_stage_id,
+    validate_mod_hot_reload_plan_step_id, validate_step_dependency_graph,
+    verify_mod_hot_reload_plan_delta_patch_store_cli,
+    write_mod_hot_reload_plan_delta_patch_atomic_lf,
 };
 pub use crate::mod_i18n_cli::{
     MAX_MOD_I18N_FILE_BYTES, MAX_MOD_I18N_OVERLAY_INPUTS, MOD_I18N_AUDIT_CLI_JSON_SCHEMA_VERSION,
@@ -1554,6 +1622,12 @@ pub const EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 153;
 pub const EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 154;
 /// 复数规则增量补丁存储 IO、参数、格式或目标读写错误退出码。
 pub const EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 155;
+/// Mod 热重载计划增量补丁存储完整性、双层 BLAKE3 或审计链校验失败退出码。
+pub const EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_VERIFY_FAILED: u8 = 156;
+/// Mod 热重载计划增量补丁存储预检、受保护核心 Mod/阶段、冷重启降级、原子检查点审批或 DAG 策略违规退出码。
+pub const EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_AUDIT_VIOLATION: u8 = 157;
+/// Mod 热重载计划增量补丁存储 IO、参数、格式或存储读写错误退出码。
+pub const EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR: u8 = 158;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2201,6 +2275,21 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    /// Mod 热重载计划增量补丁存储完整性、双层 BLAKE3 或审计链校验失败（退出码 `156`）。
+    ModHotReloadPlanDeltaPatchStoreVerifyFailed {
+        code: &'static str,
+        report: String,
+    },
+    /// Mod 热重载计划增量补丁存储预检/受保护策略/冷重启降级/审批令牌/DAG 违规（退出码 `157`）。
+    ModHotReloadPlanDeltaPatchStoreAuditViolation {
+        code: &'static str,
+        report: String,
+    },
+    /// Mod 热重载计划增量补丁存储 IO、参数、格式或存储读写错误（退出码 `158`）。
+    ModHotReloadPlanDeltaPatchStoreIoOrFormatError {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2483,6 +2572,15 @@ impl HubError {
             Self::I18nPluralRuleDeltaPatchStoreIoOrFormatError { .. } => {
                 EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
             }
+            Self::ModHotReloadPlanDeltaPatchStoreVerifyFailed { .. } => {
+                EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_VERIFY_FAILED
+            }
+            Self::ModHotReloadPlanDeltaPatchStoreAuditViolation { .. } => {
+                EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_AUDIT_VIOLATION
+            }
+            Self::ModHotReloadPlanDeltaPatchStoreIoOrFormatError { .. } => {
+                EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR
+            }
         }
     }
 }
@@ -2643,7 +2741,10 @@ impl fmt::Display for HubError {
             | Self::ModSavePolicyIoOrFormatError { report, .. }
             | Self::I18nPluralRuleDeltaPatchStoreVerifyFailed { report, .. }
             | Self::I18nPluralRuleDeltaPatchStoreAuditViolation { report, .. }
-            | Self::I18nPluralRuleDeltaPatchStoreIoOrFormatError { report, .. } => {
+            | Self::I18nPluralRuleDeltaPatchStoreIoOrFormatError { report, .. }
+            | Self::ModHotReloadPlanDeltaPatchStoreVerifyFailed { report, .. }
+            | Self::ModHotReloadPlanDeltaPatchStoreAuditViolation { report, .. }
+            | Self::ModHotReloadPlanDeltaPatchStoreIoOrFormatError { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -2835,6 +2936,9 @@ where
         "i18n-plural-rule-delta-patch-store" => {
             crate::i18n_plural_rule_delta_patch_store_cli::run_i18n_plural_rule_delta_patch_store_subcommand(rest)
         }
+        "mod-hot-reload-plan-delta-patch-store" => {
+            crate::mod_hot_reload_plan_delta_patch_store_cli::run_mod_hot_reload_plan_delta_patch_store_subcommand(rest)
+        }
         "mod-save-policy" => crate::mod_save_policy_cli::run_mod_save_policy_subcommand(rest),
         "narrative-checkpoint" => {
             crate::narrative_checkpoint_cli::run_narrative_checkpoint_subcommand(rest)
@@ -2929,6 +3033,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub i18n-locale-catalog-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>|--from-seq <seq>] [--to <seq>|--to-seq <seq>] [--fail-on-change] [--fail-on-removed] [--fail-on-protected-change] [--fail-on-placeholder-drift] [--fail-on-audit-regression] [--fail-on-blocked] [--require-clean] [--fail-on-warnings] [--disallow-protected-change] [--disallow-placeholder-drift] [--disallow-locale-change] [--disallow-fallback-locale-change] [--disallow-catalog-id-change] [--max-findings <usize>] [--max-char-width <u32>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub i18n-locale-pref-store <inspect|verify|diff|audit|recover> [OPTIONS]",
         "  unbound-engine-hub i18n-plural-rule-delta-patch-store <inspect|verify|diff|audit|replay|rollback|quarantine> (<store_dir> | --store <store_dir>) [OPTIONS]",
+        "  unbound-engine-hub mod-hot-reload-plan-delta-patch-store <inspect|verify|diff|audit|replay|rollback|quarantine> (<store_dir> | --store <store_dir>) [OPTIONS]",
         "  unbound-engine-hub mod-save-policy <evaluate-slot|evaluate-dir|evaluate-audit|quarantine-generate|quarantine-verify|summary> [OPTIONS]",
         "  unbound-engine-hub narrative-checkpoint <inspect|diff|recover|rollback> (<store_dir> | --store <store_dir>) [--from <gen>] [--to <gen>] [--dry-run] [--max-checkpoints <usize>] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub narrative-dialogue-state <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>] [--to <seq>] [--fail-on-change] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
@@ -4766,8 +4871,11 @@ mod tests {
         EXIT_I18N_VARIANT_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_I18N_VARIANT_STORE_CORRUPTED,
         EXIT_I18N_VARIANT_STORE_FAILED, EXIT_I18N_VARIANT_STORE_NOT_FOUND, EXIT_INVALID_ARGS,
         EXIT_IO, EXIT_MOD_DELTA_BUNDLE_CHANGES, EXIT_MOD_DELTA_BUNDLE_FAILED,
-        EXIT_MOD_DELTA_BUNDLE_REJECTED, EXIT_MOD_I18N_CONFLICT, EXIT_MOD_I18N_FAILED,
-        EXIT_MOD_I18N_MISSING, EXIT_MOD_I18N_OVERLAY_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_MOD_DELTA_BUNDLE_REJECTED, EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+        EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+        EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_MOD_I18N_CONFLICT,
+        EXIT_MOD_I18N_FAILED, EXIT_MOD_I18N_MISSING,
+        EXIT_MOD_I18N_OVERLAY_DELTA_PATCH_STORE_AUDIT_VIOLATION,
         EXIT_MOD_I18N_OVERLAY_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         EXIT_MOD_I18N_OVERLAY_DELTA_PATCH_STORE_VERIFY_FAILED, EXIT_MOD_I18N_PLACEHOLDER_MISMATCH,
         EXIT_MOD_INVALID, EXIT_MOD_LOAD_ORDER_DELTA_PATCH_STORE_CORRUPTED,
@@ -5172,6 +5280,9 @@ mod tests {
             EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_VERIFY_FAILED,
             EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_AUDIT_VIOLATION,
             EXIT_I18N_PLURAL_RULE_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
+            EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_VERIFY_FAILED,
+            EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_AUDIT_VIOLATION,
+            EXIT_MOD_HOT_RELOAD_PLAN_DELTA_PATCH_STORE_IO_OR_FORMAT_ERROR,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
