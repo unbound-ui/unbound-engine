@@ -23,6 +23,7 @@ pub mod plugin;
 pub mod pose;
 pub mod pose_lod_update_budgeter;
 pub mod procedural_recoil_spring_solver;
+pub mod ragdoll_blend_recovery_governor;
 pub mod root_motion;
 pub mod root_motion_timeline;
 pub mod skeleton;
@@ -153,6 +154,11 @@ pub use procedural_recoil_spring_solver::{
     MAX_RECOIL_SUBSTEP_MS, PROCEDURAL_RECOIL_HASH_DOMAIN, ProceduralRecoilSpringSolver,
     RECOIL_PERMILLE_SCALE, RecoilError, RecoilImpulse, RecoilPoseOffset, RecoilRigId,
     RecoilSpringProfile,
+};
+pub use ragdoll_blend_recovery_governor::{
+    GetUpPose, RAGDOLL_BLEND_RECOVERY_HASH_DOMAIN, RAGDOLL_WEIGHT_BPS_SCALE,
+    RagdollBlendRecoveryGovernor, RagdollGovernorError, RagdollPhase, RagdollRecoveryConfig,
+    RagdollStepOutput,
 };
 pub use root_motion::{
     RootMotionConfig, RootMotionDelta, RootMotionKccHandoff, extract_clip_root_motion,

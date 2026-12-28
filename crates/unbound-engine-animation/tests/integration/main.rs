@@ -10,6 +10,7 @@ mod motion_warp_target_aligner_tests;
 mod perf_zero_alloc;
 mod pose_lod_update_budgeter_tests;
 mod procedural_recoil_spring_solver_tests;
+mod ragdoll_blend_recovery_governor_tests;
 mod root_motion_timeline_tests;
 mod spring_bone_tests;
 mod state_machine_blend_tree;
