@@ -223,6 +223,9 @@ fn structured_json_report(err: &HubError) -> Option<&str> {
         | HubError::ModCompatConflict { report, .. }
         | HubError::ModCompatIoError { report, .. }
         | HubError::ModCompatMalformed { report, .. }
+        | HubError::PerfGateRegression { report, .. }
+        | HubError::PerfGateSchemaMismatch { report, .. }
+        | HubError::PerfGateInvalidInput { report, .. }
             if report.starts_with('{') =>
         {
             Some(report.as_str())
