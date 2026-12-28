@@ -12,6 +12,7 @@ mod rebinding_buffer_combo;
 mod remap_profile_and_time_machine;
 mod remapping_solver;
 mod replay_mod_fingerprint;
+mod virtual_cursor_snap;
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};

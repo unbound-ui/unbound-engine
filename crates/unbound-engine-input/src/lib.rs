@@ -21,6 +21,7 @@ pub mod replay_codec;
 pub mod replay_mod_fingerprint;
 mod time_machine_codec;
 pub mod types;
+pub mod virtual_cursor_snap;
 
 pub use accessibility::{
     DeadzonePreset, DeadzoneShape, HoldToToggleRule, InputAccessibilityLayer, ResponseCurve,
@@ -126,6 +127,14 @@ pub use types::{
     ActionId, ActionSnapshot, ActionValue, AnalogDeadzoneConfig, DeadzoneConfig, DigitalState,
     GamepadAxis, GamepadButton, GamepadId, InputSourceKind, KeyCode, MouseButton,
     apply_axis1d_deadzone, apply_radial_deadzone_and_normalize, canonical_f32,
+};
+pub use virtual_cursor_snap::{
+    CardinalDir, CursorInputSample, DEFAULT_DPAD_CONE_HALF_ANGLE_DEG, DEFAULT_INNER_DEADZONE,
+    DEFAULT_MAGNET_PULL_STRENGTH, DEFAULT_MAX_SPEED_PX_PER_SEC, DEFAULT_OUTER_DEADZONE,
+    DEFAULT_RESPONSE_EXPONENT, DEFAULT_SNAP_RADIUS_PX, DEFAULT_SNAP_SLOWDOWN_FACTOR,
+    DEFAULT_VIEWPORT_HEIGHT, DEFAULT_VIEWPORT_WIDTH, SnapTargetId, SnapTargetRect,
+    VIRTUAL_CURSOR_SNAP_HASH_DOMAIN, VirtualCursorConfig, VirtualCursorFrameOutput,
+    VirtualCursorSnapRouter, evaluate_radial_stick_response,
 };
 
 use unbound_engine_core::{
