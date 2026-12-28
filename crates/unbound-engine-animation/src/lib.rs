@@ -14,6 +14,7 @@ pub mod graph_schema;
 pub mod graph_validator;
 pub mod hit_reaction_impulse_blender;
 pub mod ik;
+pub mod ik_hand_placement_reach_governor;
 pub mod inertialize;
 pub mod look_at_aim_solver;
 pub mod mixer;
@@ -110,6 +111,12 @@ pub use ik::{
     FabrikSolver, JointAngleLimit, LookAtInput, LookAtSolution, MAX_FABRIK_ITERATIONS_CAP,
     MIN_FABRIK_TOLERANCE, TwoBoneIkInput, TwoBoneIkSolution, solve_fabrik, solve_look_at,
     solve_two_bone_ik,
+};
+pub use ik_hand_placement_reach_governor::{
+    HandPlacementStepOutput, HandPlacementTarget, HandReachClampReason, HandReachConfig,
+    HandReachState, HandReachTickReport, HandSide, IK_HAND_PLACEMENT_HASH_DOMAIN,
+    IK_HAND_WEIGHT_BPS_SCALE, IkHandPlacementError, IkHandPlacementReachGovernor,
+    MAX_ELBOW_ABDUCTION_CAP_MDEG, MillimeterVec3,
 };
 pub use inertialize::{
     InertializeCurve, Inertializer, JointVelocity, apply_axis_angle_offset, blake3_pose_hash,
