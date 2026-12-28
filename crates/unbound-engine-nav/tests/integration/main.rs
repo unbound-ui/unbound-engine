@@ -17,6 +17,7 @@ mod avoidance_ext;
 mod dynamic_obstacle;
 mod e2_nav_bake_integrity;
 mod e4_time_machine_avoidance_carving;
+mod off_mesh_link;
 mod perf_zero_alloc_and_crowd_stress;
 mod w5_hierarchical_formation;
 mod wf1_area_flags;
