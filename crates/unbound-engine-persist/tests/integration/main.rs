@@ -44,6 +44,7 @@ mod narrative_quest_delta_patch_store;
 mod perf_07_zero_alloc_determinism;
 mod perf_zero_alloc_and_fault_injection;
 mod prefab_merge;
+mod save_atomic_staging_ledger_tests;
 mod save_compression_ledger;
 mod save_delta_checkpoint;
 mod save_index_and_lock_t1;
