@@ -53,6 +53,7 @@ pub mod radial_cooldown_sweep_tracker;
 pub mod radial_wheel_controller;
 pub mod rich_text_bidi;
 pub mod runtime;
+pub mod segmented_health_shield_bar_animator;
 pub mod stack;
 pub mod subtitle_cue_scheduler;
 pub mod time_machine;
@@ -893,6 +894,14 @@ pub use rich_text_bidi::{
 pub use runtime::{
     UI_RENDER_EXTRACT_SYSTEM_ORDER, UI_UPDATE_SYSTEM_ORDER, UiPlugin, UiRuntime,
     UiRuntimePieSnapshot, UiSubsystem,
+};
+pub use segmented_health_shield_bar_animator::{
+    BAR_FILL_MAX_BPS, BarAnimatorConfig, BarAnimatorError, BarUnitId, BarVitalSample,
+    DEFAULT_DANGER_PULSE_PERIOD_MS, DEFAULT_GHOST_DRAIN_BPS_PER_SEC, DEFAULT_GHOST_HOLD_MS,
+    DEFAULT_LOW_HEALTH_THRESHOLD_BPS, DEFAULT_MAX_BAR_UNITS, DEFAULT_SEGMENT_UNIT_HP,
+    DEFAULT_SHIELD_BREAK_FLASH_MS, HealthShieldBarSnapshot,
+    SEGMENTED_HEALTH_SHIELD_BAR_ANIMATOR_PIE_PARTICIPANT_NAME,
+    SEGMENTED_HEALTH_SHIELD_BAR_ANIMATOR_STATE_HASH_DOMAIN, SegmentedHealthShieldBarAnimator,
 };
 pub use stack::{
     FocusTrapSpec, InputConfig, ScreenDescriptor, ScreenId, ScreenLayerKind, UiFocusStateSnapshot,
