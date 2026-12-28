@@ -16,6 +16,7 @@ pub mod mixer;
 pub mod plugin;
 pub mod pose;
 pub mod root_motion;
+pub mod root_motion_timeline;
 pub mod skeleton;
 pub mod snapshot;
 pub mod state_machine;
@@ -101,6 +102,15 @@ pub use pose::{BoneSocket, BoneSocketSet, SkeletonPose, normal_matrix_from_mat4}
 pub use root_motion::{
     RootMotionConfig, RootMotionDelta, RootMotionKccHandoff, extract_clip_root_motion,
     extract_yaw_radians, strip_root_motion_from_pose, wrap_angle_radians,
+};
+pub use root_motion_timeline::{
+    DEFAULT_TIMELINE_HISTORY_TICKS, MAX_TIMELINE_HISTORY_TICKS, RollbackReport,
+    RootMotionAccumulator, RootMotionBlendMode, RootMotionExtractionPolicy, RootMotionRotationMode,
+    RootMotionTimelineConfig, RootMotionTimelineError, RootMotionTimelineSnapshot,
+    RootMotionTimelineSolver, RootMotionTransformDelta, TimelineCheckpoint, TimelineEventRecord,
+    TimelineStepInput, TimelineStepOutput, WeightedRootMotionContribution,
+    blend_weighted_root_motion, canonicalize_unit_quat, extract_clip_root_motion_with_policy,
+    extract_pose_pair_root_motion, unwrap_yaw_sequence,
 };
 pub use skeleton::{
     BoundsMode, Joint, JointTransform, Skeleton, normalize_quat_safe, slerp_shortest_arc,
