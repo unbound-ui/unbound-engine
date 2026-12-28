@@ -7,6 +7,7 @@ pub mod commands;
 pub mod contracts;
 pub mod cooldown_charge_tracker;
 pub mod det_hash;
+pub mod deterministic_combat_hit_window_ledger;
 pub mod deterministic_task_budget;
 pub mod dirty;
 pub mod ecs;
@@ -78,6 +79,14 @@ pub use cooldown_charge_tracker::{
     SharedGroupState, TriggerOutcome,
 };
 pub use det_hash::DeterministicHash;
+pub use deterministic_combat_hit_window_ledger::{
+    AttackInstanceId, AttackWindowState, COMBAT_HIT_WINDOW_LEDGER_HASH_DOMAIN, CombatEntityId,
+    CombatHitLedgerStats, DEFAULT_MAX_ACTIVE_ATTACKS, DEFAULT_MAX_DEDUP_TARGETS_PER_ATTACK,
+    DEFAULT_MAX_DEFENDERS, DEFAULT_MAX_DEFENSE_WINDOWS_PER_ENTITY, DefenseWindowId,
+    DefenseWindowKind, DefenseWindowState, DeterministicCombatHitWindowLedger,
+    HitArbitrationPolicy, HitCandidate, HitDedupRecord, HitLedgerConfig, HitResolutionOutcome,
+    HitResolutionRecord, HitWindowLedgerError, HitWindowPhase, HitboxWindowSpec, TickCleanupReport,
+};
 pub use deterministic_task_budget::{
     BudgetedTaskId, DEFAULT_AGING_BOOST_PER_TICK, DEFAULT_FRAME_UNIT_BUDGET,
     DEFAULT_MAX_PENDING_TASKS, DEFAULT_MAX_STARVATION_OVERRIDE_PER_TICK,
