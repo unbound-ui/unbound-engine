@@ -7,6 +7,7 @@ pub mod interest_management;
 pub mod jitter_buffer;
 pub mod lag_compensation;
 pub mod packet_fragment_reassembler;
+pub mod peer_heartbeat_timeout_monitor;
 pub mod prediction_window;
 pub mod protocol;
 pub mod reliable_ordered_channel;
@@ -97,6 +98,14 @@ pub use packet_fragment_reassembler::{
     FragmentRejectReason, MAX_ALLOWED_FRAGMENTS_PER_MESSAGE,
     PACKET_FRAGMENT_REASSEMBLER_HASH_DOMAIN, PacketFragmentReassembler, ReassemblerTelemetry,
     ReassemblyEvent, fragment_message,
+};
+pub use peer_heartbeat_timeout_monitor::{
+    DEFAULT_DISCONNECT_AFTER_MS, DEFAULT_GRACE_AFTER_MS, DEFAULT_MAX_PEERS,
+    DEFAULT_MAX_PENDING_PINGS, DEFAULT_PING_INTERVAL_MS, DEFAULT_RTT_WINDOW_SIZE,
+    DEFAULT_SUSPECT_AFTER_MS, HeartbeatConfig, HeartbeatConfigError, HeartbeatEvent, HeartbeatSeq,
+    MAX_ALLOWED_PEERS, MAX_ALLOWED_PENDING_PINGS, MAX_ALLOWED_RTT_WINDOW_SIZE,
+    PEER_HEARTBEAT_TIMEOUT_MONITOR_HASH_DOMAIN, PeerHeartbeatTimeoutMonitor, PeerId,
+    PeerLivenessState,
 };
 pub use prediction_window::{
     DEFAULT_ADVANTAGE_EWMA_ALPHA_PPM, DEFAULT_DECREASE_HOLD_TICKS, DEFAULT_DECREASE_HYSTERESIS_US,
