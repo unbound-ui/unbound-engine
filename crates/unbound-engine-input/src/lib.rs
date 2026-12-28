@@ -18,6 +18,7 @@ pub mod haptics;
 pub mod haptics_scheduler;
 pub mod hold_charge_release_tracker;
 pub mod input_buffer;
+pub mod input_double_tap_dash_window_detector;
 pub mod input_repeat_debounce_filter;
 pub mod input_trigger_deadzone_hysteresis_gate;
 pub mod macro_injector;
@@ -134,6 +135,13 @@ pub use hold_charge_release_tracker::{
 };
 pub use input_buffer::{
     BufferedInput, DEFAULT_INPUT_BUFFER_CAPACITY, DEFAULT_INPUT_BUFFER_WINDOW, InputBuffer,
+};
+pub use input_double_tap_dash_window_detector::{
+    DOUBLE_TAP_DASH_BPS_SCALE, DashChannelExpiryEvent, DashChannelStepOutput, DashDetectorPhase,
+    DashDirectionBps, DashPlayerChannelId, DashPlayerChannelState, DashRejectionReason,
+    DashTriggerEvent, DoubleTapDashConfig, DoubleTapDashError,
+    INPUT_DOUBLE_TAP_DASH_WINDOW_DETECTOR_HASH_DOMAIN, InputDoubleTapDashWindowDetector,
+    direction_alignment_satisfied,
 };
 pub use input_repeat_debounce_filter::{
     DebounceRepeatConfig, DigitalKeyId, INPUT_REPEAT_DEBOUNCE_FILTER_HASH_DOMAIN,
