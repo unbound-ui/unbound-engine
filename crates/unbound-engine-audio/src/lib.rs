@@ -1,4 +1,5 @@
 pub mod acoustic_portal;
+pub mod ambient_zone_crossfader;
 pub mod backend;
 pub mod bus;
 pub mod command;
@@ -37,6 +38,10 @@ pub use acoustic_portal::{
     MAX_PORTAL_ATTENUATION_MDB, MAX_SAFE_COORDINATE_METERS, PORTAL_DISTANCE_UNIT_SCALE,
     attenuation_mdb_to_linear_gain, compute_distance_attenuation_mdb, diffraction_bend_bps,
     integer_distance_mm, quantize_scalar_to_mm, quantize_vec3_to_mm, safe_unit_direction_mm,
+};
+pub use ambient_zone_crossfader::{
+    AMBIENT_ZONE_CROSSFADER_HASH_DOMAIN, AmbientLayerId, AmbientMixOutput, AmbientZoneCrossfader,
+    AmbientZoneId, AmbientZoneSpec, MAX_AMBIENT_GAIN_BPS, ZoneSample,
 };
 pub use backend::{AudioBackendKind, AudioError};
 pub use bus::{
