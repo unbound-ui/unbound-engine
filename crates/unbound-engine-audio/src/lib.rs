@@ -20,6 +20,7 @@ pub mod service;
 pub mod snapshot;
 pub mod sound_attenuation_cone_eval;
 pub mod sound_bank;
+pub mod sound_trigger_throttle_gate;
 pub mod spatial;
 pub mod synth;
 pub mod telemetry;
@@ -169,6 +170,13 @@ pub use sound_bank::{
     QuantizerClockConfig, QueueOverflowPolicy, RandomContainer, ResolvedSound, ResolvedSoundLayer,
     ScheduleOutcome, ScheduledTrigger, SequenceContainer, SequenceMode, SoundBank, SoundContainer,
     SoundEntry, SoundEvalContext, SwitchContainer,
+};
+pub use sound_trigger_throttle_gate::{
+    DEFAULT_CLUSTER_RADIUS_MM, DEFAULT_GAIN_JITTER_MILLIDB, DEFAULT_MAX_TRIGGERS_IN_WINDOW,
+    DEFAULT_MIN_RETRIGGER_MS, DEFAULT_PITCH_JITTER_CENTS, DEFAULT_THROTTLE_GATE_SEED,
+    DEFAULT_WINDOW_MS, SOUND_TRIGGER_THROTTLE_GATE_HASH_DOMAIN, SoundThrottleRule,
+    SoundThrottleStats, SoundTriggerRequest, SoundTriggerThrottleGate, SuppressReason,
+    ThrottleDecision,
 };
 pub use spatial::{
     DEFAULT_ATTENUATION_ROLLOFF, DEFAULT_DOPPLER_FACTOR, DEFAULT_MAX_DOPPLER_PITCH,
