@@ -1111,9 +1111,7 @@ fn set_path_value(
     value: ConfigPatchValue,
 ) -> Option<ConfigPatchValue> {
     let segments: Vec<&str> = canonical_path.split('.').collect();
-    let Some((&last, parents)) = segments.split_last() else {
-        return None;
-    };
+    let (&last, parents) = segments.split_last()?;
     let mut current_map = tree;
     for &seg in parents {
         let needs_map = !matches!(current_map.get(seg), Some(ConfigPatchValue::Map(_)));
@@ -1135,9 +1133,7 @@ fn remove_path_value(
     canonical_path: &str,
 ) -> Option<ConfigPatchValue> {
     let segments: Vec<&str> = canonical_path.split('.').collect();
-    let Some((&last, parents)) = segments.split_last() else {
-        return None;
-    };
+    let (&last, parents) = segments.split_last()?;
     let mut current_map = tree;
     for &seg in parents {
         match current_map.get_mut(seg) {

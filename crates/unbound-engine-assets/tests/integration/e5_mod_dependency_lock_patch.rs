@@ -41,7 +41,7 @@ fn mod_input(
     )
     .with_manifest_bytes(manifest_bytes.as_bytes());
     for (path, payload) in assets {
-        input = input.with_asset_bytes(*path, *payload);
+        input = input.with_asset_bytes(*path, payload);
     }
     input
 }

@@ -21,7 +21,7 @@ fn build_memory_mod(
     let mut mount = MemoryMount::new();
     let mut integrity_files = BTreeMap::new();
     for (path, bytes) in files {
-        mount.insert(*path, bytes.to_vec()).expect("insert");
+        mount.insert(path, bytes.to_vec()).expect("insert");
         integrity_files.insert(
             (*path).to_owned(),
             ModFileDigest {

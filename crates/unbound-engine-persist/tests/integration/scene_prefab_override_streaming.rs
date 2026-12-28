@@ -306,8 +306,10 @@ fn prefab_override_patch_merge_sort_apply_and_selective_revert_are_deterministic
     assert!(reverted_partial.overrides.is_empty());
     assert!(reverted_partial.child_overrides.is_empty());
 
-    let mut dummy_child = NodeOverride::default();
-    dummy_child.name = Some(String::from("Halberd"));
+    let dummy_child = NodeOverride {
+        name: Some(String::from("Halberd")),
+        ..Default::default()
+    };
     let mut with_child = PrefabInstance::new("prefabs/guard");
     with_child
         .child_overrides
