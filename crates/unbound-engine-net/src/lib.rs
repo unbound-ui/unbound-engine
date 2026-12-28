@@ -1,6 +1,7 @@
 pub mod bandwidth_shaper;
 pub mod delta_codec;
 pub mod desync_forensics;
+pub mod interest_management;
 pub mod protocol;
 pub mod rollback_snapshot;
 pub mod session;
@@ -31,6 +32,15 @@ pub use desync_forensics::{
     DesyncForensicsReport, ForensicsStatus, ForensicsWindowStats, FrameChecksumRecord,
     MAX_FORENSICS_WINDOW_CAPACITY, SubsystemHashDiff, analyze_tick_sequences,
     binary_search_first_divergent_tick,
+};
+pub use interest_management::{
+    ClientInterestObserver, ClientInterestPlan, ClientReplicationBudget,
+    DEFAULT_CLIENT_BYTES_PER_TICK, DEFAULT_GRID_CELL_RADIUS, DEFAULT_GRID_CELL_SIZE,
+    DEFAULT_MAX_CLIENTS, DEFAULT_MAX_ENTITIES_PER_TICK, DEFAULT_MAX_RELEVANCE_DISTANCE,
+    DEFAULT_MAX_TRACKED_ENTITIES, DeferredEntity, DeferredReason, EntityInterestState,
+    EntityReplicationCandidate, GridCell, InterestConfig, InterestError, InterestManager,
+    InterestMode, MAX_ALLOWED_CLIENTS, MAX_ALLOWED_TRACKED_ENTITIES, NetEntityId,
+    QuantizedPosition, ReplicationPriorityConfig,
 };
 pub use protocol::{
     ChecksumHeartbeat, InputAckEntry, LayeredChecksumExchange, NetPacket, RedundantInputPacket,
