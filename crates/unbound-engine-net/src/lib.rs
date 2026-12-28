@@ -1,4 +1,5 @@
 pub mod bandwidth_shaper;
+pub mod clock_sync_estimator;
 pub mod delta_codec;
 pub mod desync_forensics;
 pub mod entity_interpolation;
@@ -21,6 +22,17 @@ pub use bandwidth_shaper::{
     MIN_MTU_BYTES, NetworkBandwidthConfig, NetworkBandwidthController, PacketPriority,
     PacketRequest, PriorityPacketScheduler, PrioritySchedulerConfig, PriorityWeights,
     ScheduledBatch, ScheduledPacketSlice, TokenBucketConfig, TokenBucketShaper,
+};
+pub use clock_sync_estimator::{
+    CLOCK_SYNC_BPS_SCALE, CLOCK_SYNC_HASH_DOMAIN, ClockSample, ClockSlewAdvice, ClockSyncAction,
+    ClockSyncConfig, ClockSyncError, ClockSyncEstimator, ClockSyncTelemetry,
+    DEFAULT_CLOCK_DEADBAND_US, DEFAULT_CLOCK_SYNC_MAX_PEERS, DEFAULT_CLOCK_SYNC_TICK_DURATION_US,
+    DEFAULT_CLOCK_SYNC_WINDOW_SIZE, DEFAULT_HARD_SNAP_THRESHOLD_US, DEFAULT_MAD_FLOOR_US,
+    DEFAULT_MAD_THRESHOLD_BPS, DEFAULT_MAX_DRIFT_PPM, DEFAULT_MAX_SLEW_PPM,
+    DEFAULT_MIN_SAMPLES_FOR_LOCK, MAX_ALLOWED_CLOCK_DRIFT_PPM, MAX_ALLOWED_CLOCK_TICK_DURATION_US,
+    MAX_ALLOWED_HARD_SNAP_THRESHOLD_US, MAX_ALLOWED_MAD_FLOOR_US, MAX_ALLOWED_SLEW_PPM,
+    MAX_CLOCK_SYNC_PEERS, MAX_CLOCK_SYNC_WINDOW_SIZE, MAX_MAD_THRESHOLD_BPS,
+    MIN_CLOCK_SYNC_WINDOW_SIZE, MIN_MAD_THRESHOLD_BPS, PeerClockTelemetry,
 };
 pub use delta_codec::{
     BitReader, BitWriter, DEFAULT_MAX_DECODED_BYTES, DEFAULT_MAX_SNAPSHOT_LAYERS,
