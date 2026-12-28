@@ -2,6 +2,7 @@ pub mod acoustic_portal;
 pub mod ambient_zone_crossfader;
 pub mod audio_footstep_surface_material_router;
 pub mod audio_lowpass_occlusion_filter_planner;
+pub mod audio_reverb_zone_blend_router;
 pub mod audio_voice_stealing_priority_arbiter;
 pub mod backend;
 pub mod bus;
@@ -73,6 +74,15 @@ pub use audio_lowpass_occlusion_filter_planner::{
     MAX_OCCLUSION_CUTOFF_HZ, MIN_OCCLUSION_CUTOFF_HZ, OCCLUSION_BPS_SCALE, OcclusionBarrierLayer,
     OcclusionEmitterId, OcclusionFilterConfig, OcclusionFilterError, OcclusionFilterOutput,
     OcclusionFilterTarget, OcclusionMaterialId, OcclusionMaterialProfile,
+};
+pub use audio_reverb_zone_blend_router::{
+    AUDIO_REVERB_ZONE_BLEND_ROUTER_HASH_DOMAIN, AudioReverbZoneBlendRouter,
+    DEFAULT_MAX_ACTIVE_REVERB_BUSES, DEFAULT_REVERB_DRY_SLEW_STEP_BPS,
+    DEFAULT_REVERB_FALLBACK_DRY_GAIN_BPS, DEFAULT_REVERB_FALLBACK_WET_GAIN_BPS,
+    DEFAULT_REVERB_MIN_ACTIVE_WEIGHT_BPS, DEFAULT_REVERB_WET_ATTACK_STEP_BPS,
+    DEFAULT_REVERB_WET_RELEASE_STEP_BPS, REVERB_BLEND_BPS_SCALE, ReverbBlendZoneId, ReverbBusId,
+    ReverbBusSendWeight, ReverbEnvironmentKind, ReverbListenerPositionMm, ReverbZoneBlendConfig,
+    ReverbZoneBlendError, ReverbZoneBlendOutput, ReverbZoneBlendSpec, ReverbZoneVolume,
 };
 pub use audio_voice_stealing_priority_arbiter::{
     AUDIO_VOICE_STEALING_PRIORITY_ARBITER_HASH_DOMAIN, ActiveStealableVoice,
