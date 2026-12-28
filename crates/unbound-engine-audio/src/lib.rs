@@ -1,5 +1,6 @@
 pub mod acoustic_portal;
 pub mod ambient_zone_crossfader;
+pub mod audio_footstep_surface_material_router;
 pub mod audio_lowpass_occlusion_filter_planner;
 pub mod backend;
 pub mod bus;
@@ -48,6 +49,20 @@ pub use acoustic_portal::{
 pub use ambient_zone_crossfader::{
     AMBIENT_ZONE_CROSSFADER_HASH_DOMAIN, AmbientLayerId, AmbientMixOutput, AmbientZoneCrossfader,
     AmbientZoneId, AmbientZoneSpec, MAX_AMBIENT_GAIN_BPS, ZoneSample,
+};
+pub use audio_footstep_surface_material_router::{
+    AUDIO_FOOTSTEP_SURFACE_MATERIAL_ROUTER_HASH_DOMAIN, AudioFootstepSurfaceMaterialRouter,
+    DEFAULT_FOOTSTEP_MAX_AUDIBLE_DISTANCE_MM, DEFAULT_FOOTSTEP_MAX_GLOBAL_CONCURRENT,
+    DEFAULT_FOOTSTEP_MIN_AUDIBLE_GAIN_BPS, DEFAULT_FOOTSTEP_REF_DISTANCE_MM,
+    DEFAULT_FOOTSTEP_RUN_GAIN_BPS, DEFAULT_FOOTSTEP_RUN_MIN_INTERVAL_MS,
+    DEFAULT_FOOTSTEP_SNEAK_GAIN_BPS, DEFAULT_FOOTSTEP_SNEAK_MAX_SPEED_MM_S,
+    DEFAULT_FOOTSTEP_SNEAK_MIN_INTERVAL_MS, DEFAULT_FOOTSTEP_TRIGGER_LOG_CAPACITY,
+    DEFAULT_FOOTSTEP_VOICE_DURATION_MS, DEFAULT_FOOTSTEP_WALK_GAIN_BPS,
+    DEFAULT_FOOTSTEP_WALK_MAX_SPEED_MM_S, DEFAULT_FOOTSTEP_WALK_MIN_INTERVAL_MS,
+    FOOTSTEP_ROUTER_BPS_SCALE, FootstepEntityId, FootstepRouteDecision, FootstepRouteRequest,
+    FootstepRouterConfig, FootstepRouterError, FootstepRouterStats, FootstepSoundBankId,
+    FootstepSpeedTier, FootstepSpeedTierConfig, FootstepSpeedTierPolicy, FootstepSuppressReason,
+    FootstepSurfaceMaterialId, FootstepSurfaceRule, FootstepTriggerEvent, FootstepVariantId,
 };
 pub use audio_lowpass_occlusion_filter_planner::{
     AUDIO_LOWPASS_OCCLUSION_FILTER_PLANNER_HASH_DOMAIN, AudioLowpassOcclusionFilterPlanner,
