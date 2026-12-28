@@ -968,3 +968,16 @@ pub use hot_reload_cascade::{
     ReloadAuditEventKind, ReloadCascadeBatch, ReloadCascadePlan, ReloadCascadeStep,
     StagedAssetUpdate,
 };
+
+pub mod streaming_prefetch;
+pub use streaming_prefetch::{
+    DEFAULT_PREFETCH_AGING_INTERVAL_TICKS, DEFAULT_PREFETCH_BASE_RETRY_BACKOFF_TICKS,
+    DEFAULT_PREFETCH_BURST_CAPACITY_BYTES, DEFAULT_PREFETCH_BYTES_PER_TICK,
+    DEFAULT_PREFETCH_MAX_CONCURRENT_INFLIGHT, DEFAULT_PREFETCH_MAX_RETRIES,
+    DEFAULT_PREFETCH_MAX_RETRY_BACKOFF_TICKS, PrefetchBandwidthConfig, PrefetchBandwidthScheduler,
+    PrefetchCancelOutcome, PrefetchDeferReason, PrefetchDeferredItem, PrefetchDispatchItem,
+    PrefetchEnqueueOutcome, PrefetchError, PrefetchInflightEntry, PrefetchPendingEntry,
+    PrefetchPriorityKey, PrefetchPriorityTier, PrefetchRequest, PrefetchRetryOutcome,
+    PrefetchSchedulerSnapshot, PrefetchSchedulerStats, PrefetchTickDispatchPlan,
+    STREAMING_PREFETCH_PLAN_HASH_DOMAIN, STREAMING_PREFETCH_STATE_HASH_DOMAIN,
+};
