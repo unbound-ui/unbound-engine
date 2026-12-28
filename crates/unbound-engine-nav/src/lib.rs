@@ -5,6 +5,7 @@ pub mod dynamic_obstacle;
 pub mod flow_field;
 pub mod formation;
 pub mod navmesh;
+pub mod off_mesh_link;
 pub mod region_graph;
 pub mod scheduler;
 pub mod tiled_navmesh;
@@ -45,6 +46,13 @@ pub use navmesh::{
     NavMeshAssetHeader, NavMeshBakeConfig, NavMeshError, NavMeshHeightAsset, NavMeshHeightPolygon,
     NavMeshInputGeometry, NavPathFallbackResult, NavPathStep, NavRuntime, YUpCoordinateSystem,
     bake_navmesh, sample_link_arc,
+};
+pub use off_mesh_link::{
+    AgentLinkCapabilities, LinkDirection, LinkTraversalCost, LinkTraversalDirection,
+    NavIslandGraph, NavIslandId, NavIslandNode, NavLayerId, NavNodeId, NavWalkEdge, OffMeshLink,
+    OffMeshLinkEndpoint, OffMeshLinkError, OffMeshLinkId, OffMeshLinkKind, OffMeshLinkKindMask,
+    OffMeshLinkPlanner, OffMeshLinkRegistry, OffMeshLinkSegment, StitchedNavPath,
+    StitchedNavSegment, WalkSegment,
 };
 pub use region_graph::{
     DEFAULT_REGION_CHUNK_SIZE, HierarchicalRegionGraph, NO_REGION, RegionGraphError,
