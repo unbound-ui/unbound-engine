@@ -30,6 +30,7 @@ mod mod_delta_bundle_cli;
 mod mod_dependency_lock_patch_store_cli;
 mod mod_hot_reload_plan_delta_patch_store_cli;
 mod mod_i18n_cli;
+mod mod_i18n_coverage_cli;
 mod mod_i18n_overlay_delta_patch_store_cli;
 mod mod_load_order_delta_patch_store_cli;
 mod mod_lockfile_cli;
@@ -742,6 +743,16 @@ pub use crate::mod_i18n_cli::{
     MAX_MOD_I18N_FILE_BYTES, MAX_MOD_I18N_OVERLAY_INPUTS, MOD_I18N_AUDIT_CLI_JSON_SCHEMA_VERSION,
     ModI18nAuditCliOptions, ModI18nAuditCliReport, ModI18nOutputFormat, audit_mod_i18n_cli,
     mod_i18n_audit_usage_text,
+};
+pub use crate::mod_i18n_coverage_cli::{
+    MAX_MOD_I18N_GATE_COVERAGE_PERMILLE, MAX_MOD_I18N_GATE_FILE_BYTES, MAX_MOD_I18N_GATE_KEYS,
+    MAX_MOD_I18N_GATE_LOCALES, MAX_MOD_I18N_GATE_MODS, MAX_MOD_I18N_GATE_PARSE_DEPTH,
+    MAX_MOD_I18N_GATE_RESERVED_PREFIXES, MOD_I18N_GATE_REPORT_HASH_DOMAIN,
+    MOD_I18N_GATE_SCHEMA_VERSION, ModI18nGateError, ModI18nGateExitCode, ModI18nGateFinding,
+    ModI18nGateInput, ModI18nGateInputFormat, ModI18nGateOutputFormat, ModI18nGateReport,
+    ModI18nGateViolationKind, ModI18nLocaleCoverage, ModI18nOverlayPack, evaluate_mod_i18n_gate,
+    evaluate_mod_i18n_gate_path, load_mod_i18n_gate_input_from_path, mod_i18n_gate_usage_text,
+    parse_mod_i18n_gate_input_auto, parse_mod_i18n_gate_input_json, parse_mod_i18n_gate_input_ron,
 };
 pub use crate::mod_i18n_overlay_delta_patch_store_cli::{
     MAX_MOD_I18N_OVERLAY_DELTA_PATCH_RON_DEPTH, MOD_I18N_OVERLAY_DELTA_PATCH_ACTIVE_FILE_NAME,
@@ -1858,6 +1869,9 @@ pub const EXIT_PERF_GATE_INVALID_INPUT: u8 = 185;
 pub const EXIT_ASSET_GC_AUDIT_PASSED: u8 = 186;
 pub const EXIT_ASSET_GC_AUDIT_VIOLATION: u8 = 187;
 pub const EXIT_ASSET_GC_AUDIT_INVALID_INPUT: u8 = 188;
+pub const EXIT_MOD_I18N_GATE_PASSED: u8 = 189;
+pub const EXIT_MOD_I18N_GATE_VIOLATION: u8 = 190;
+pub const EXIT_MOD_I18N_GATE_INVALID_INPUT: u8 = 191;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2646,6 +2660,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    ModI18nGatePassed {
+        code: &'static str,
+        report: String,
+    },
+    ModI18nGateViolation {
+        code: &'static str,
+        report: String,
+    },
+    ModI18nGateInvalidInput {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2979,6 +3005,9 @@ impl HubError {
             Self::AssetGcAuditPassed { .. } => EXIT_ASSET_GC_AUDIT_PASSED,
             Self::AssetGcAuditViolation { .. } => EXIT_ASSET_GC_AUDIT_VIOLATION,
             Self::AssetGcAuditInvalidInput { .. } => EXIT_ASSET_GC_AUDIT_INVALID_INPUT,
+            Self::ModI18nGatePassed { .. } => EXIT_MOD_I18N_GATE_PASSED,
+            Self::ModI18nGateViolation { .. } => EXIT_MOD_I18N_GATE_VIOLATION,
+            Self::ModI18nGateInvalidInput { .. } => EXIT_MOD_I18N_GATE_INVALID_INPUT,
         }
     }
 }
@@ -3172,7 +3201,10 @@ impl fmt::Display for HubError {
             | Self::PerfGateInvalidInput { report, .. }
             | Self::AssetGcAuditPassed { report, .. }
             | Self::AssetGcAuditViolation { report, .. }
-            | Self::AssetGcAuditInvalidInput { report, .. } => {
+            | Self::AssetGcAuditInvalidInput { report, .. }
+            | Self::ModI18nGatePassed { report, .. }
+            | Self::ModI18nGateViolation { report, .. }
+            | Self::ModI18nGateInvalidInput { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -3264,6 +3296,7 @@ where
         "mod-audit" => crate::mod_audit::run_mod_audit(rest),
         "mod-delta-bundle" => crate::mod_delta_bundle_cli::run_mod_delta_bundle_subcommand(rest),
         "mod-i18n-audit" => crate::mod_i18n_cli::run_mod_i18n_audit(rest),
+        "mod-i18n-gate" => crate::mod_i18n_coverage_cli::run_mod_i18n_gate(rest),
         "mod-lockfile" => crate::mod_lockfile_cli::run_mod_lockfile_subcommand(rest),
         "mod-migration-audit" => crate::mod_migration_cli::run_mod_migration_audit(rest),
         "mod-overlay-audit" => crate::mod_overlay_cli::run_mod_overlay_audit(rest),
@@ -3451,6 +3484,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub mod-sandbox-audit [audit|show-policy|presets] [--manifest <manifest.ron|json>] [--preset strict|standard|permissive] [--policy <policy.ron|json>] [--fail-on-warn] [--format text|json|ron] [--out <path>]",
         "  unbound-engine-hub mod-sandbox-quota-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>|--from-seq <seq>] [--to <seq>|--to-seq <seq>] [--fail-on-change] [--fail-on-removed] [--fail-on-privilege-escalation] [--fail-on-locked-mutation] [--fail-on-audit-regression] [--fail-on-blocked] [--require-clean] [--fail-on-warnings] [--disallow-privilege-escalation] [--disallow-locked-mutation] [--disallow-profile-id-change] [--max-findings <usize>] [--max-memory-bytes <u64>] [--max-cpu-budget-us <u64>] [--max-frame-slice-us <u64>] [--max-file-handles <u32>] [--max-asset-cache-bytes <u64>] [--max-rate-ops-per-sec <u64>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-i18n-audit --base <catalog_json_or_dir> [--mod <overlay_json_or_mod_dir>]... [--default-locale <tag>] [--require-key <key>]... [--priority <mod_id>=<i32>]... [--allow-placeholder-mismatch] [--allow-malformed-placeholders] [--allow-empty-translations] [--format json|text] [--json] [--out <path>] [--fail-on-conflict] [--fail-on-placeholder-mismatch] [--fail-on-missing] [--fail-on-error]",
+        "  unbound-engine-hub mod-i18n-gate <manifest_path> [--input-format auto|json|ron] [--format json|text|markdown] [--json] [--markdown]",
         "  unbound-engine-hub mod-i18n-overlay-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>|--from-seq <seq>] [--to <seq>|--to-seq <seq>] [--fail-on-change] [--fail-on-removed] [--fail-on-policy-downgrade] [--fail-on-contract-change] [--fail-on-audit-regression] [--fail-on-blocked] [--require-clean] [--fail-on-warnings] [--disallow-policy-downgrade] [--disallow-contract-change] [--disallow-manifest-id-change] [--disallow-default-locale-change] [--max-findings <usize>] [--max-total-deltas <u64>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-sandbox-attestation-delta-patch-store <inspect|verify|diff|audit|prune> (<store_dir> | --store <store_dir>) [--strict] [--seq <u64>] [--from <seq>|--from-seq <seq>] [--to <seq>|--to-seq <seq>] [--fail-on-change] [--fail-on-removed] [--fail-on-trust-tier-downgrade] [--fail-on-signature-policy-downgrade] [--fail-on-locked-change] [--fail-on-high-risk-revocation-removal] [--fail-on-audit-regression] [--fail-on-blocked] [--require-approved] [--fail-on-warnings] [--disallow-trust-tier-downgrade] [--disallow-signature-policy-downgrade] [--disallow-protected-mutation] [--disallow-immutable-mutation] [--disallow-revocation-rollback] [--disallow-high-risk-revocation-removal] [--min-trust-tier <tier>] [--min-signature-policy <policy>] [--max-chain-depth <u8>] [--max-findings <usize>] [--max-total-deltas <u32>] [--max-history <usize>] [--max-quarantine <usize>] [--clean-tmp] [--dry-run] [--format text|json|ron] [--json] [--ron] [--out <path>]",
         "  unbound-engine-hub mod-pack <mod_dir> --out <bundle_file> [--engine-version <semver>] [--game-id <id>] [--game-version <semver>] [--require-blake3] [--json]",

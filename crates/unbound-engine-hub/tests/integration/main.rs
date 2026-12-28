@@ -31,6 +31,7 @@ mod mod_delta_bundle_cli;
 mod mod_dependency_lock_patch_store_cli;
 mod mod_hot_reload_plan_delta_patch_store_cli;
 mod mod_i18n_cli;
+mod mod_i18n_coverage_cli;
 mod mod_i18n_overlay_delta_patch_store_cli;
 mod mod_load_order_delta_patch_store_cli;
 mod mod_lockfile_cli;
