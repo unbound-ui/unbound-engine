@@ -21,6 +21,7 @@ pub mod i18n_variant_history_view;
 pub mod input;
 pub mod localization;
 pub mod minimap;
+pub mod minimap_ping_router;
 pub mod mod_capability_policy_view;
 pub mod mod_dependency_lock_view;
 pub mod mod_hot_reload_plan_delta_patch_view;
@@ -343,6 +344,14 @@ pub use minimap::{
     MinimapConfig, MinimapMarkerInput, MinimapObserver, MinimapProjector, MinimapRotationMode,
     MinimapShape, MinimapViewport, ProjectedMinimapMarker, minimap_projection_hash,
     minimap_projection_hash_hex,
+};
+pub use minimap_ping_router::{
+    ActivePing, DEFAULT_MAX_ACTIVE_PINGS, DEFAULT_PING_COOLDOWN_TICKS, DEFAULT_PING_LIFETIME_TICKS,
+    DEFAULT_PING_MERGE_RADIUS, EdgeIndicator, MINIMAP_PING_INDICATORS_HASH_DOMAIN,
+    MINIMAP_PING_ROUTER_PIE_PARTICIPANT_NAME, MINIMAP_PING_ROUTER_STATE_HASH_DOMAIN,
+    MinimapPingRouter, PingId, PingKind, PingOwnerId, PingRequest, PingRouteOutcome,
+    PingRouterConfig, PingRouterError, PingViewportRect, edge_indicators_hash,
+    edge_indicators_hash_hex, project_ping_to_viewport,
 };
 pub use mod_capability_policy_view::{
     MOD_CAPABILITY_DEFAULT_MAX_SCRIPT_CALL_DEPTH,
