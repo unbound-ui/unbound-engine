@@ -1,5 +1,6 @@
 mod additive_blend_mask_tests;
 mod anim_blend_layer_weight_governor;
+mod anim_event_marker_window_evaluator;
 mod anim_graph_t1;
 mod anim_graph_t2;
 mod anim_root_motion_step_accumulator;
