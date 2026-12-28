@@ -18,6 +18,7 @@ pub mod mod_conflict_panel;
 pub mod mod_delta_bundle_panel;
 pub mod mod_dependency_lock_panel;
 pub mod mod_hot_reload_panel;
+pub mod mod_hot_reload_plan_delta_patch_panel;
 pub mod mod_load_order_delta_patch_panel;
 pub mod mod_lockfile_panel;
 pub mod mod_manifest_lockfile_delta_patch_panel;
@@ -347,6 +348,43 @@ pub use mod_hot_reload_panel::{
     ModHotReloadSortOrder, ModHotReloadTransactionInput, ModHotReloadTransactionOutcome,
     classify_hot_reload_strategy_severity, classify_invalidation_reason_severity,
     classify_transaction_outcome_severity, diff_mod_hot_reload_panels,
+};
+pub use mod_hot_reload_plan_delta_patch_panel::{
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_DIFF_DIGEST_DOMAIN,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_PANEL_BPS_SCALE,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_PANEL_DIGEST_DOMAIN,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_PANEL_SCHEMA_VERSION,
+    MOD_HOT_RELOAD_PLAN_DELTA_PATCH_REPORT_DIGEST_DOMAIN, ModHotReloadExecutionStrategyView,
+    ModHotReloadPlanCheckpointPolicyDeltaInput, ModHotReloadPlanDeltaAuditFindingInput,
+    ModHotReloadPlanDeltaAuditFindingRow, ModHotReloadPlanDeltaAuditSeverityView,
+    ModHotReloadPlanDeltaChangeRow, ModHotReloadPlanDeltaConflictInput,
+    ModHotReloadPlanDeltaConflictKindView, ModHotReloadPlanDeltaConflictRow,
+    ModHotReloadPlanDeltaDiffKindView, ModHotReloadPlanDeltaEntryDiffRow,
+    ModHotReloadPlanDeltaEntryScopeView, ModHotReloadPlanDeltaEntrySortOrder,
+    ModHotReloadPlanDeltaOpKindView, ModHotReloadPlanDeltaPaginationMeta,
+    ModHotReloadPlanDeltaPatchAlert, ModHotReloadPlanDeltaPatchAlertKind,
+    ModHotReloadPlanDeltaPatchFilter, ModHotReloadPlanDeltaPatchHealthStatus,
+    ModHotReloadPlanDeltaPatchPanel, ModHotReloadPlanDeltaPatchPanelInput,
+    ModHotReloadPlanDeltaPatchPanelSnapshot, ModHotReloadPlanDeltaPatchQuarantineInput,
+    ModHotReloadPlanDeltaPatchQuarantineRow, ModHotReloadPlanDeltaPatchRecoveryInput,
+    ModHotReloadPlanDeltaPatchRecoverySourceView, ModHotReloadPlanDeltaPatchSeverity,
+    ModHotReloadPlanDeltaPatchSnapshotInput, ModHotReloadPlanDeltaPatchSnapshotRow,
+    ModHotReloadPlanDeltaPatchSortOrder, ModHotReloadPlanDeltaPatchSummary,
+    ModHotReloadPlanDeltaPatchValidationReport, ModHotReloadPlanDeltaPatchVersionDiff,
+    ModHotReloadPlanDeltaPreflightVerdictView, ModHotReloadPlanDeltaRiskTransitionKind,
+    ModHotReloadPlanDeltaRiskTransitionRow, ModHotReloadPlanDeltaRollbackDiagnostics,
+    ModHotReloadPlanDeltaRollbackReadiness, ModHotReloadPlanDeltaSimulationOutcome,
+    ModHotReloadPlanMountEdgeDeltaInput, ModHotReloadPlanProtectedDeltaInput,
+    ModHotReloadPlanProtectedOpKindView, ModHotReloadPlanStageDeltaInput,
+    ModHotReloadPlanStrategyDeltaInput, ModHotReloadStagePhaseView, ModHotReloadStepKindView,
+    classify_mod_hot_reload_plan_delta_alert_severity,
+    classify_mod_hot_reload_plan_delta_audit_severity,
+    classify_mod_hot_reload_plan_delta_recovery_severity,
+    classify_mod_hot_reload_plan_delta_rollback_severity,
+    classify_mod_hot_reload_plan_delta_verdict_severity,
+    diff_mod_hot_reload_plan_delta_patch_snapshots, inspect_mod_hot_reload_plan_patch_conflicts,
+    simulate_mod_hot_reload_plan_delta_apply_and_rollback,
+    upstream_mod_hot_reload_plan_delta_schema_version,
 };
 pub use mod_load_order_delta_patch_panel::{
     MOD_LOAD_ORDER_DELTA_PATCH_DIFF_DIGEST_DOMAIN, MOD_LOAD_ORDER_DELTA_PATCH_PANEL_BPS_SCALE,
