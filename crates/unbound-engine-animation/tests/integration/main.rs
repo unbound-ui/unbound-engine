@@ -16,6 +16,7 @@ mod state_machine_blend_tree;
 mod state_machine_runtime;
 mod sync_group_tests;
 mod time_machine_snapshot;
+mod turn_in_place_yaw_trigger_tests;
 mod w5_state_machine_and_blend_tree;
 
 use std::alloc::{GlobalAlloc, Layout, System};

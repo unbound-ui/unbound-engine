@@ -30,6 +30,7 @@ pub mod snapshot;
 pub mod spring_bone;
 pub mod state_machine;
 pub mod sync_group;
+pub mod turn_in_place_yaw_trigger;
 pub mod tween;
 
 pub use additive_blend_mask::{
@@ -189,6 +190,10 @@ pub use sync_group::{
     SyncMarkerSegment, SyncMemberConfig, SyncMemberEvaluation, SyncMemberId, SyncMemberState,
     SyncMode, SyncTrack, circular_weighted_mean_phase, lerp_phase_wrapped, shortest_phase_delta,
     wrap_unit_phase,
+};
+pub use turn_in_place_yaw_trigger::{
+    CharacterRigId, FULL_TURN_MDEG, HALF_TURN_MDEG, TURN_IN_PLACE_HASH_DOMAIN, TurnAction,
+    TurnInPlaceConfig, TurnInPlaceError, TurnInPlaceStepOutput, TurnInPlaceYawTrigger,
 };
 pub use tween::{
     Ease, MaterialTweenParams, Tween, TweenLoopMode, TweenPlayer, TweenTarget, TweenValue,
