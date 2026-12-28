@@ -12,6 +12,7 @@ pub mod i18n_import;
 pub mod i18n_locale_catalog_delta_patch_view;
 pub mod i18n_locale_switch_view;
 pub mod i18n_plural_bidi;
+pub mod i18n_plural_rule_delta_patch_view;
 pub mod i18n_qa;
 pub mod i18n_reflow_audit;
 pub mod i18n_variant_history_view;
@@ -236,6 +237,39 @@ pub use i18n_plural_bidi::{
     mirror_span_horizontal_f32, normalize_language_subtag, plural_rule_family_for_tag,
     render_template_with_bidi_isolates, render_template_with_bidi_isolates_into,
     required_plural_categories, resolve_text_direction,
+};
+pub use i18n_plural_rule_delta_patch_view::{
+    I18N_PLURAL_RULE_APPROVAL_TOKEN_MAX_LEN, I18N_PLURAL_RULE_APPROVAL_TOKEN_MIN_LEN,
+    I18N_PLURAL_RULE_DELTA_PATCH_BPS_SCALE, I18N_PLURAL_RULE_DELTA_PATCH_DEFAULT_PAGE_SIZE,
+    I18N_PLURAL_RULE_DELTA_PATCH_DIGEST_HEX_LEN, I18N_PLURAL_RULE_DELTA_PATCH_VIEW_SCHEMA_VERSION,
+    I18nLocalePluralRuleState, I18nPlaceholderContractState, I18nPlaceholderSlotState,
+    I18nPluralBranchState, I18nPluralCategory, I18nPluralPlaceholderType,
+    I18nPluralRuleBatchRollbackRehearsal, I18nPluralRuleBatchSummaryView,
+    I18nPluralRuleDeltaAnnotation, I18nPluralRuleDeltaAnnotationInput,
+    I18nPluralRuleDeltaApprovalPolicy, I18nPluralRuleDeltaFilter, I18nPluralRuleDeltaItemInput,
+    I18nPluralRuleDeltaItemKind, I18nPluralRuleDeltaItemView, I18nPluralRuleDeltaOpKind,
+    I18nPluralRuleDeltaPagination, I18nPluralRuleDeltaPatchAction,
+    I18nPluralRuleDeltaPatchBatchInput, I18nPluralRuleDeltaPatchCodecError,
+    I18nPluralRuleDeltaPatchDispatchResult, I18nPluralRuleDeltaPatchError,
+    I18nPluralRuleDeltaPatchIntent, I18nPluralRuleDeltaPatchView,
+    I18nPluralRuleDeltaPatchViewModel, I18nPluralRuleDeltaSortOrder, I18nPluralRuleDiffLine,
+    I18nPluralRuleDiffLineKind, I18nPluralRuleGroupSummary, I18nPluralRulePendingConfirmation,
+    I18nPluralRulePolicyViolationLevel, I18nPluralRuleReviewDecision, I18nPluralRuleReviewStatus,
+    I18nPluralRuleReviewVerdict, I18nPluralRuleRiskFlag, I18nPluralRuleRiskKind,
+    I18nPluralRuleRollbackPreview, I18nPluralRuleRollbackRehearsalStep, I18nPluralRuleStatusBadge,
+    I18nPluralRuleViewVersionDiff, compare_i18n_plural_rule_delta_patch_views,
+    compute_i18n_plural_rule_delta_audit_hash_hex,
+    compute_i18n_plural_rule_delta_content_blake3_hex,
+    compute_i18n_plural_rule_delta_payload_blake3_hex,
+    compute_i18n_plural_rule_delta_view_digest_blake3, format_i18n_plural_rule_delta_patch_summary,
+    format_i18n_plural_rule_delta_patch_summary_into,
+    format_i18n_plural_rule_delta_patch_view_json,
+    format_i18n_plural_rule_delta_patch_view_json_into,
+    format_i18n_plural_rule_delta_patch_view_ron,
+    format_i18n_plural_rule_delta_patch_view_ron_into, is_valid_i18n_plural_rule_approval_token,
+    is_valid_i18n_plural_rule_digest_hex, parse_i18n_plural_rule_delta_patch_view_json_strict,
+    parse_i18n_plural_rule_delta_patch_view_ron_strict,
+    rehearse_i18n_plural_rule_delta_patch_rollback,
 };
 pub use i18n_qa::{
     DEFAULT_MAX_EXPANSION_RATIO_PERMILLE, DEFAULT_MIN_BASE_CHARS_FOR_EXPANSION,
