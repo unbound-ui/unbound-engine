@@ -60,6 +60,7 @@ mod package_cli;
 mod perf_regression_gate_cli;
 mod qa_farm_cli;
 mod replay_mod_fingerprint_cli;
+mod save_migration_audit_cli_tests;
 mod stress_cli;
 mod w5_scaffold_and_diagnostics_determinism;
 mod wf3_asset_graph_audit_cli;
