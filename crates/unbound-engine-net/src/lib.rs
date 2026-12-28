@@ -1,4 +1,5 @@
 pub mod delta_codec;
+pub mod desync_forensics;
 pub mod protocol;
 pub mod session;
 pub mod snapshot_ring;
@@ -10,6 +11,14 @@ pub use delta_codec::{
     DELTA_BYTES_MAGIC, DELTA_CODEC_VERSION, DELTA_SNAPSHOT_MAGIC, DeltaCodecConfig,
     DeltaSnapshotCodec, QUAT_FIXED_SCALE, QuantizedScalar, QuantizedVec3, SMALLEST_THREE_QUAT_BITS,
     SMALLEST_THREE_QUAT_BYTES, ScalarRange, SmallestThreeQuat, Vec3Range,
+};
+pub use desync_forensics::{
+    ContextFieldDiff, DEFAULT_FORENSICS_WINDOW_CAPACITY, DEFAULT_MAX_CONTEXT_FIELDS_PER_TICK,
+    DEFAULT_MAX_CONTEXT_VALUE_BYTES, DEFAULT_MAX_SUBSYSTEMS_PER_TICK, DESYNC_FORENSICS_MAGIC,
+    DESYNC_FORENSICS_REPORT_VERSION, DesyncAlert, DesyncForensicsConfig, DesyncForensicsEngine,
+    DesyncForensicsReport, ForensicsStatus, ForensicsWindowStats, FrameChecksumRecord,
+    MAX_FORENSICS_WINDOW_CAPACITY, SubsystemHashDiff, analyze_tick_sequences,
+    binary_search_first_divergent_tick,
 };
 pub use protocol::{
     ChecksumHeartbeat, InputAckEntry, LayeredChecksumExchange, NetPacket, RedundantInputPacket,
