@@ -44,6 +44,7 @@ pub mod timeline;
 pub mod timeline_codec;
 pub mod undo;
 pub mod value_bridge;
+pub mod watchpoint_debugger;
 
 #[cfg(feature = "debug-overlay")]
 pub mod overlay;
@@ -736,6 +737,16 @@ pub use value_bridge::{
     f64_to_f32_finite, f64_to_i32_exact, f64_to_i64_exact, f64_to_u32_exact, f64_to_u64_exact,
     f64_to_usize_exact, field_value_to_serialized, serialized_to_field_value,
     validate_quat_components,
+};
+pub use watchpoint_debugger::{
+    CanonicalScalar, DEFAULT_WATCHPOINT_AUDIT_CAPACITY, MAX_WATCHPOINT_AUDIT_CAPACITY,
+    MAX_WATCHPOINT_PATH_LEN, MAX_WATCHPOINT_PATH_SEGMENTS, NonFiniteFloatKind, ParsedFieldPath,
+    WATCHPOINT_DEBUGGER_REPORT_DIGEST_DOMAIN, WATCHPOINT_DEBUGGER_SCHEMA_VERSION,
+    WATCHPOINT_DEBUGGER_STATE_HASH_DOMAIN, WATCHPOINT_ID_DERIVATION_DOMAIN, WatchpointAnomaly,
+    WatchpointAnomalyKind, WatchpointAuditEntry, WatchpointAuditFilter, WatchpointAuditReport,
+    WatchpointCondition, WatchpointDebugger, WatchpointError, WatchpointHitReason, WatchpointId,
+    WatchpointPauseState, WatchpointRecord, WatchpointSpec, WatchpointSummary,
+    WatchpointTickOutcome, WatchpointValue,
 };
 
 #[cfg(feature = "debug-overlay")]
