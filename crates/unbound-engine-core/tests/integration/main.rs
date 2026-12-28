@@ -8,6 +8,7 @@ mod e3_gameplay_primitives;
 mod e3_scene_stack;
 mod e5_profiler_flamegraph;
 mod ecs_determinism_stress;
+mod resource_pool_regen_ledger;
 mod schedule_conditions_tests;
 mod spatial_event_bus;
 mod state_schedule;

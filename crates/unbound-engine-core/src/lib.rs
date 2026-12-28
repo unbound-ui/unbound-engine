@@ -24,6 +24,7 @@ pub mod parallel;
 pub mod perf;
 pub mod pie;
 pub mod profiler;
+pub mod resource_pool_regen_ledger;
 pub mod resources;
 pub mod rng;
 pub mod scene;
@@ -142,6 +143,12 @@ pub use profiler::{
     NoopSpanGuard, NoopTelemetrySink, ProfilerDiagnostics, SpanCategory, SpanRecord, SpanToken,
     SpikeDetectionConfig, SpikeFrame, SpikeReason, TelemetryClock, detect_spike_frames,
     stage_from_id, stage_to_id,
+};
+pub use resource_pool_regen_ledger::{
+    AdvanceReport, MILLI_PER_UNIT, PoolMutationFailure, PoolMutationOutcome,
+    RESOURCE_POOL_REGEN_LEDGER_HASH_DOMAIN, ReservationId, ReservationRecord, ResourcePoolConfig,
+    ResourcePoolError, ResourcePoolKey, ResourcePoolLedgerStats, ResourcePoolRegenLedger,
+    ResourcePoolSnapshot,
 };
 pub use resources::Resources;
 pub use rng::DeterministicRng;
