@@ -14,6 +14,7 @@ pub mod swept;
 pub mod time_machine;
 pub mod trigger_volume;
 pub mod types;
+pub mod vehicle_raycast_suspension;
 pub mod world;
 
 pub use buoyancy_drag::{
@@ -83,6 +84,11 @@ pub use types::{
     ContinuousSweepConfig, ExternalForce, OverlapHit, PhysicsConfig, PhysicsError,
     QueryFilterConfig, RaycastHit, RigidBody, RigidBodyType, SensorEvent, ShapecastHit,
     SphereCastHit, SphereCastQuery, SurfaceProbeHit, SweepHit, SweptMotionOutcome,
+};
+pub use vehicle_raycast_suspension::{
+    VEHICLE_RAYCAST_SUSPENSION_HASH_DOMAIN, VehicleControlInput, VehicleRaycastSuspensionSolver,
+    VehicleStepOutput, VehicleSuspensionConfig, WheelConfig, WheelContactSample, WheelForceOutput,
+    WheelSide,
 };
 pub use world::{MAX_PHYSICS_SNAPSHOT_BYTES, PhysicsWorld, StepEvents};
 
