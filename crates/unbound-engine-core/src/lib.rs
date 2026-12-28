@@ -11,6 +11,7 @@ pub mod deterministic_task_budget;
 pub mod dirty;
 pub mod ecs;
 pub mod events;
+pub mod faction_reputation_ledger;
 pub mod flags;
 pub mod flamegraph;
 pub mod fsm;
@@ -93,6 +94,11 @@ pub use ecs::{
 pub use events::{
     EventBus, EventBusTelemetry, EventCursorIter, EventCursorSeqIter, EventOverflowPolicy,
     EventQueue, EventReaderCursor, EventRegistry,
+};
+pub use faction_reputation_ledger::{
+    ActorId, FACTION_REPUTATION_LEDGER_HASH_DOMAIN, FactionId, FactionRelationRule,
+    FactionReputationConfig, FactionReputationLedger, ReputationChangeEvent, ReputationError,
+    SPILLOVER_BPS_SCALE, StandingThresholds, StandingTier,
 };
 pub use flags::EntityFlags;
 pub use flamegraph::{
