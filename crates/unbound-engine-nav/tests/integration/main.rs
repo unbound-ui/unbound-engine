@@ -27,6 +27,7 @@ mod patrol_route_scheduler;
 mod perf_zero_alloc_and_crowd_stress;
 mod tactical_influence;
 mod w5_hierarchical_formation;
+mod waypoint_turn_radius_smoother_tests;
 mod wf1_area_flags;
 
 thread_local! {
