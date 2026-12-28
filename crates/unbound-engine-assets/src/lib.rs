@@ -1040,3 +1040,10 @@ pub use asset_preload_manifest_planner::{
     PreloadAssetEntry, PreloadAssetId, PreloadBudget, PreloadPlan, PreloadPlanError,
     PreloadPriority, PreloadSlice,
 };
+
+pub mod asset_lod_tier_budget_planner;
+pub use asset_lod_tier_budget_planner::{
+    ASSET_LOD_TIER_BUDGET_PLANNER_STATE_HASH_DOMAIN, AssetLodTierBudgetPlanner, LodAssetDescriptor,
+    LodAssetId, LodDemandSample, LodPlanSummary, LodPlannerConfig, LodTierSpec,
+    LodTransitionAction,
+};
