@@ -857,13 +857,14 @@ fn t2_hot_reload_reanchoring_orphan_policies_cancelled_notifies_and_lock() {
     assert_eq!(rt.param("speed"), Some(AnimParamLiteral::Float(4.25)));
     assert_eq!(rt.param("combo"), Some(AnimParamLiteral::Int(3)));
     assert_eq!(rt.param("aim_weight"), Some(AnimParamLiteral::Int(1)));
-    assert!(report_v2.preserved_params.contains(&"speed".to_string()));
-    assert!(report_v2.added_params.contains(&"combo".to_string()));
-    assert!(report_v2.dropped_params.contains(&"ik_weight".to_string()));
+    assert!(report_v2.preserved_params.iter().any(|i| i == "speed"));
+    assert!(report_v2.added_params.iter().any(|i| i == "combo"));
+    assert!(report_v2.dropped_params.iter().any(|i| i == "ik_weight"));
     assert!(
         report_v2
             .reanchored_machines
-            .contains(&"locomotion_sm".to_string())
+            .iter()
+            .any(|i| i == "locomotion_sm")
     );
     assert!(
         report_v2
@@ -925,7 +926,8 @@ fn t2_hot_reload_reanchoring_orphan_policies_cancelled_notifies_and_lock() {
     assert!(
         report_reset
             .reset_machines
-            .contains(&"locomotion_sm".to_string())
+            .iter()
+            .any(|i| i == "locomotion_sm")
     );
     assert!(
         report_reset

@@ -476,9 +476,7 @@ impl RollbackSnapshotWindow {
     }
 
     pub fn clear(&mut self) {
-        for slot in &mut self.slots {
-            *slot = None;
-        }
+        self.slots.fill(None);
     }
 }
 
@@ -738,6 +736,7 @@ pub struct DesyncBundleArtifact {
     pub remote_checkpoint_count: usize,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetBridgeEvent {
     RollbackExecuted {
@@ -758,6 +757,7 @@ pub enum NetBridgeEvent {
     },
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetBridgeStepOutcome {
     Advanced {

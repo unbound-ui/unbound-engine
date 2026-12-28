@@ -1461,6 +1461,7 @@ impl ModSandboxRuntimeBridge {
         self.state_digest_blake3 = shadow.state_digest_blake3;
     }
 
+    #[allow(clippy::type_complexity)]
     fn recompute_all_packages(
         &mut self,
         tick: u64,

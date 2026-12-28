@@ -3471,7 +3471,7 @@ fn decode_view_value(
     let baseline_snapshot_id = take_opt_str(format, CTX, &mut fields, "baseline_snapshot_id")?;
 
     let sort_raw = take_str(format, CTX, &mut fields, "sort_order")?;
-    let sort_order = VariantHistorySortOrder::from_str_strict(&sort_raw).ok_or_else(|| {
+    let sort_order = VariantHistorySortOrder::from_str_strict(&sort_raw).ok_or({
         I18nVariantHistoryCodecError::InvalidValue {
             format,
             field: "sort_order",
@@ -3481,7 +3481,7 @@ fn decode_view_value(
 
     let digest_hex = take_str(format, CTX, &mut fields, "digest_blake3")?;
     let digest_blake3 =
-        hex_to_hash(&digest_hex).ok_or_else(|| I18nVariantHistoryCodecError::InvalidValue {
+        hex_to_hash(&digest_hex).ok_or(I18nVariantHistoryCodecError::InvalidValue {
             format,
             field: "digest_blake3",
             value: digest_hex,
@@ -3552,19 +3552,17 @@ fn decode_filter(
     let mut fields = expect_map(format, CTX, val)?;
     let locale_tag = take_opt_str(format, CTX, &mut fields, "locale_tag")?;
     let integrity_status = match take_opt_str(format, CTX, &mut fields, "integrity_status")? {
-        Some(raw) => Some(
-            VariantIntegrityStatus::from_str_strict(&raw).ok_or_else(|| {
-                I18nVariantHistoryCodecError::InvalidValue {
-                    format,
-                    field: "integrity_status",
-                    value: raw,
-                }
-            })?,
-        ),
+        Some(raw) => Some(VariantIntegrityStatus::from_str_strict(&raw).ok_or({
+            I18nVariantHistoryCodecError::InvalidValue {
+                format,
+                field: "integrity_status",
+                value: raw,
+            }
+        })?),
         None => None,
     };
     let rollback_risk = match take_opt_str(format, CTX, &mut fields, "rollback_risk")? {
-        Some(raw) => Some(VariantRollbackRisk::from_str_strict(&raw).ok_or_else(|| {
+        Some(raw) => Some(VariantRollbackRisk::from_str_strict(&raw).ok_or({
             I18nVariantHistoryCodecError::InvalidValue {
                 format,
                 field: "rollback_risk",
@@ -3611,7 +3609,7 @@ fn decode_summary(
     )?;
     let mut counts_by_status = BTreeMap::new();
     for (k, v) in status_map {
-        let status = VariantIntegrityStatus::from_str_strict(&k).ok_or_else(|| {
+        let status = VariantIntegrityStatus::from_str_strict(&k).ok_or({
             I18nVariantHistoryCodecError::InvalidValue {
                 format,
                 field: "counts_by_status",
@@ -3629,7 +3627,7 @@ fn decode_summary(
     )?;
     let mut counts_by_risk = BTreeMap::new();
     for (k, v) in risk_map {
-        let risk = VariantRollbackRisk::from_str_strict(&k).ok_or_else(|| {
+        let risk = VariantRollbackRisk::from_str_strict(&k).ok_or({
             I18nVariantHistoryCodecError::InvalidValue {
                 format,
                 field: "counts_by_risk",
@@ -3641,14 +3639,13 @@ fn decode_summary(
     }
 
     let verdict_raw = take_str(format, CTX, &mut fields, "overall_verdict")?;
-    let overall_verdict =
-        VariantHistoryOverallVerdict::from_str_strict(&verdict_raw).ok_or_else(|| {
-            I18nVariantHistoryCodecError::InvalidValue {
-                format,
-                field: "overall_verdict",
-                value: verdict_raw,
-            }
-        })?;
+    let overall_verdict = VariantHistoryOverallVerdict::from_str_strict(&verdict_raw).ok_or({
+        I18nVariantHistoryCodecError::InvalidValue {
+            format,
+            field: "overall_verdict",
+            value: verdict_raw,
+        }
+    })?;
 
     reject_unknown_fields(format, CTX, &fields)?;
     Ok(I18nVariantHistorySummary {
@@ -3684,17 +3681,16 @@ fn decode_snapshot(
     let is_baseline = take_bool(format, CTX, &mut fields, "is_baseline")?;
 
     let status_raw = take_str(format, CTX, &mut fields, "integrity_status")?;
-    let integrity_status =
-        VariantIntegrityStatus::from_str_strict(&status_raw).ok_or_else(|| {
-            I18nVariantHistoryCodecError::InvalidValue {
-                format,
-                field: "integrity_status",
-                value: status_raw,
-            }
-        })?;
+    let integrity_status = VariantIntegrityStatus::from_str_strict(&status_raw).ok_or({
+        I18nVariantHistoryCodecError::InvalidValue {
+            format,
+            field: "integrity_status",
+            value: status_raw,
+        }
+    })?;
 
     let risk_raw = take_str(format, CTX, &mut fields, "rollback_risk")?;
-    let rollback_risk = VariantRollbackRisk::from_str_strict(&risk_raw).ok_or_else(|| {
+    let rollback_risk = VariantRollbackRisk::from_str_strict(&risk_raw).ok_or({
         I18nVariantHistoryCodecError::InvalidValue {
             format,
             field: "rollback_risk",
@@ -3703,7 +3699,7 @@ fn decode_snapshot(
     })?;
 
     let disp_raw = take_str(format, CTX, &mut fields, "disposition")?;
-    let disposition = VariantSnapshotDisposition::from_str_strict(&disp_raw).ok_or_else(|| {
+    let disposition = VariantSnapshotDisposition::from_str_strict(&disp_raw).ok_or({
         I18nVariantHistoryCodecError::InvalidValue {
             format,
             field: "disposition",
@@ -3721,7 +3717,7 @@ fn decode_snapshot(
 
     let digest_hex = take_str(format, CTX, &mut fields, "snapshot_digest_blake3")?;
     let snapshot_digest_blake3 =
-        hex_to_hash(&digest_hex).ok_or_else(|| I18nVariantHistoryCodecError::InvalidValue {
+        hex_to_hash(&digest_hex).ok_or(I18nVariantHistoryCodecError::InvalidValue {
             format,
             field: "snapshot_digest_blake3",
             value: digest_hex,
@@ -3793,7 +3789,7 @@ fn decode_variant_entry(
     let asset_key = take_str(format, CTX, &mut fields, "asset_key")?;
     let locale_tag = take_str(format, CTX, &mut fields, "locale_tag")?;
     let kind_raw = take_str(format, CTX, &mut fields, "asset_kind")?;
-    let asset_kind = VariantAssetKind::from_str_strict(&kind_raw).ok_or_else(|| {
+    let asset_kind = VariantAssetKind::from_str_strict(&kind_raw).ok_or({
         I18nVariantHistoryCodecError::InvalidValue {
             format,
             field: "asset_kind",
@@ -3830,7 +3826,7 @@ fn decode_diff(
     let affected_locales = take_str_list(format, CTX, &mut fields, "affected_locales")?;
     let digest_hex = take_str(format, CTX, &mut fields, "diff_digest_blake3")?;
     let diff_digest_blake3 =
-        hex_to_hash(&digest_hex).ok_or_else(|| I18nVariantHistoryCodecError::InvalidValue {
+        hex_to_hash(&digest_hex).ok_or(I18nVariantHistoryCodecError::InvalidValue {
             format,
             field: "diff_digest_blake3",
             value: digest_hex,
@@ -3878,7 +3874,7 @@ fn decode_diff_entry(
     let asset_key = take_str(format, CTX, &mut fields, "asset_key")?;
     let locale_tag = take_str(format, CTX, &mut fields, "locale_tag")?;
     let kind_raw = take_str(format, CTX, &mut fields, "asset_kind")?;
-    let asset_kind = VariantAssetKind::from_str_strict(&kind_raw).ok_or_else(|| {
+    let asset_kind = VariantAssetKind::from_str_strict(&kind_raw).ok_or({
         I18nVariantHistoryCodecError::InvalidValue {
             format,
             field: "asset_kind",
@@ -3886,7 +3882,7 @@ fn decode_diff_entry(
         }
     })?;
     let change_raw = take_str(format, CTX, &mut fields, "change_kind")?;
-    let change_kind = VariantDiffChangeKind::from_str_strict(&change_raw).ok_or_else(|| {
+    let change_kind = VariantDiffChangeKind::from_str_strict(&change_raw).ok_or({
         I18nVariantHistoryCodecError::InvalidValue {
             format,
             field: "change_kind",

@@ -2262,21 +2262,20 @@ fn validate_hub_bp_action(
                 ));
             }
         }
-        "WriteBlackboard" => {
+        "WriteBlackboard"
             if fields
                 .get("key")
                 .and_then(RonValue::as_str)
-                .is_none_or(|s| s.trim().is_empty())
-            {
-                diagnostics.push(AnimCheckDiagnostic::new(
-                    AnimCheckSeverity::Error,
-                    E_BP_INVALID_ACTION_TARGET,
-                    asset_id,
-                    file,
-                    loc,
-                    "WriteBlackboard key must not be empty",
-                ));
-            }
+                .is_none_or(|s| s.trim().is_empty()) =>
+        {
+            diagnostics.push(AnimCheckDiagnostic::new(
+                AnimCheckSeverity::Error,
+                E_BP_INVALID_ACTION_TARGET,
+                asset_id,
+                file,
+                loc,
+                "WriteBlackboard key must not be empty",
+            ));
         }
         _ => {}
     }

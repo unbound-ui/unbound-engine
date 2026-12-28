@@ -615,10 +615,7 @@ impl NarrativeMediaBundleFilter {
         {
             return false;
         }
-        if !self.alert_severities.is_empty() && !self.alert_severities.contains(&severity) {
-            return false;
-        }
-        true
+        !(!self.alert_severities.is_empty() && !self.alert_severities.contains(&severity))
     }
 
     fn matches_alert_kind(&self, kind: NarrativeMediaAlertKind) -> bool {

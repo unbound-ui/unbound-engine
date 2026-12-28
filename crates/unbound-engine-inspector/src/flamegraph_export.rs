@@ -822,7 +822,7 @@ pub fn compute_sha256_hex_into(data: &[u8], out: &mut String) {
     let mut w = [0_u32; 64];
 
     let compress = |state: &mut [u32; 8], w: &mut [u32; 64], chunk: &[u8]| {
-        for (i, word) in chunk.chunks_exact(4).enumerate() {
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
             w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
         }
         for i in 16..64 {
@@ -867,8 +867,7 @@ pub fn compute_sha256_hex_into(data: &[u8], out: &mut String) {
         state[7] = state[7].wrapping_add(h);
     };
 
-    let chunks = data.chunks_exact(64);
-    let rem = chunks.remainder();
+    let (chunks, rem) = data.as_chunks::<64>();
     for chunk in chunks {
         compress(&mut state, &mut w, chunk);
     }
@@ -879,7 +878,7 @@ pub fn compute_sha256_hex_into(data: &[u8], out: &mut String) {
     tail[rem.len()] = 0x80;
     let tail_len = if rem.len() < 56 { 64 } else { 128 };
     tail[tail_len - 8..tail_len].copy_from_slice(&bit_len.to_be_bytes());
-    for chunk in tail[..tail_len].chunks_exact(64) {
+    for chunk in tail[..tail_len].as_chunks::<64>().0 {
         compress(&mut state, &mut w, chunk);
     }
 

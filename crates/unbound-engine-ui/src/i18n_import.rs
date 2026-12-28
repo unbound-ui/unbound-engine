@@ -484,6 +484,7 @@ impl fmt::Display for I18nImportError {
 impl std::error::Error for I18nImportError {}
 
 impl LocalizationTable {
+    #[allow(clippy::result_large_err)]
     pub fn import_i18n_csv(
         &mut self,
         csv: &str,
@@ -492,6 +493,7 @@ impl LocalizationTable {
         import_i18n_csv(self, csv, options)
     }
 
+    #[allow(clippy::result_large_err)]
     pub fn import_i18n_csv_with_scratch(
         &mut self,
         csv: &str,
@@ -520,6 +522,7 @@ impl LocalizationTable {
         preview_i18n_csv_import_with_scratch(self, csv, options, scratch)
     }
 
+    #[allow(clippy::result_large_err)]
     pub fn hot_reload_i18n_csv_batch(
         &mut self,
         csv_sources: &[&str],
@@ -528,6 +531,7 @@ impl LocalizationTable {
         hot_reload_i18n_csv_batch(self, csv_sources, options)
     }
 
+    #[allow(clippy::result_large_err)]
     pub fn hot_reload_i18n_csv_batch_with_scratch(
         &mut self,
         csv_sources: &[&str],
@@ -754,6 +758,7 @@ pub fn parse_rfc4180_csv_into(
     Ok(())
 }
 
+#[allow(clippy::result_large_err)]
 pub fn import_i18n_csv(
     table: &mut LocalizationTable,
     csv: &str,
@@ -763,6 +768,7 @@ pub fn import_i18n_csv(
     import_i18n_csv_with_scratch(table, csv, options, &mut scratch)
 }
 
+#[allow(clippy::result_large_err)]
 pub fn import_i18n_csv_with_scratch(
     table: &mut LocalizationTable,
     csv: &str,
@@ -865,6 +871,7 @@ pub fn preview_i18n_csv_import_with_scratch(
     report
 }
 
+#[allow(clippy::result_large_err)]
 pub fn hot_reload_i18n_csv_batch(
     table: &mut LocalizationTable,
     csv_sources: &[&str],
@@ -874,6 +881,7 @@ pub fn hot_reload_i18n_csv_batch(
     hot_reload_i18n_csv_batch_with_scratch(table, csv_sources, options, &mut scratch)
 }
 
+#[allow(clippy::result_large_err)]
 pub fn hot_reload_i18n_csv_batch_with_scratch(
     table: &mut LocalizationTable,
     csv_sources: &[&str],
@@ -1567,11 +1575,10 @@ fn validate_and_stage_cell(
     }
 
     if let Some(base) = base_entry {
-        let kind_mismatch = match (base, form) {
-            (LocEntry::Text(_), "text") => false,
-            (LocEntry::Plural(_), "zero" | "one" | "other") => false,
-            _ => true,
-        };
+        let kind_mismatch = !matches!(
+            (base, form),
+            (LocEntry::Text(_), "text") | (LocEntry::Plural(_), "zero" | "one" | "other")
+        );
         if kind_mismatch {
             *rejected_count += 1;
             diagnostics.push(I18nImportDiagnostic {

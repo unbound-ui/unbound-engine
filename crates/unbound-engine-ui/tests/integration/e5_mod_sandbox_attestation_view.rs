@@ -23,6 +23,7 @@ fn digest_of(tag: &str) -> String {
     hash_to_hex(&hasher.finalize())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_entry(
     attestation_id: &str,
     mod_id: &str,

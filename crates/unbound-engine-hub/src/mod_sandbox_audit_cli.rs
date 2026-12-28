@@ -414,9 +414,9 @@ impl ModSandboxPolicyCliReport {
     pub fn to_plain_text_into(&self, out: &mut String) {
         out.clear();
         let p = &self.policy;
-        let _ = write!(
+        let _ = writeln!(
             out,
-            "mod-sandbox-audit show-policy: status=ok exit_code={EXIT_OK} preset={} schema_version={} max_file_count={} max_total_bytes={} max_single_file_bytes={} max_path_depth={} max_override_ratio_bps={} warning_threshold_bps={} require_content_digest={} allowed_extensions={} denied_extensions={} allowed_mount_prefixes={} denied_mount_prefixes={} allowed_mount_domains={} denied_mount_domains={} policy_digest_blake3={}\n",
+            "mod-sandbox-audit show-policy: status=ok exit_code={EXIT_OK} preset={} schema_version={} max_file_count={} max_total_bytes={} max_single_file_bytes={} max_path_depth={} max_override_ratio_bps={} warning_threshold_bps={} require_content_digest={} allowed_extensions={} denied_extensions={} allowed_mount_prefixes={} denied_mount_prefixes={} allowed_mount_domains={} denied_mount_domains={} policy_digest_blake3={}",
             p.preset.as_str(),
             p.schema_version,
             p.max_file_count,

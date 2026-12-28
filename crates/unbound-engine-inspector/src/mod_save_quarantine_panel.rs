@@ -755,10 +755,7 @@ impl ModSaveQuarantinePanelFilter {
         {
             return false;
         }
-        if !self.risk_levels.is_empty() && !self.risk_levels.contains(&risk) {
-            return false;
-        }
-        true
+        !(!self.risk_levels.is_empty() && !self.risk_levels.contains(&risk))
     }
 
     fn matches_mod_set(&self, affected_mods: &BTreeSet<String>) -> bool {

@@ -480,10 +480,7 @@ impl ModSandboxQuotaFilter {
         {
             return false;
         }
-        if !self.severities.is_empty() && !self.severities.contains(&severity) {
-            return false;
-        }
-        true
+        !(!self.severities.is_empty() && !self.severities.contains(&severity))
     }
 }
 

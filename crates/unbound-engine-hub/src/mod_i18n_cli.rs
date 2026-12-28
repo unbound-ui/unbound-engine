@@ -287,8 +287,7 @@ impl ModI18nAuditCliReport {
 
         let fallback_chains_obj =
             JsonValue::object(self.snapshot.fallback_chains.iter().map(|(locale, chain)| {
-                let chain_arr =
-                    JsonValue::Array(chain.iter().map(|tag| JsonValue::string(tag)).collect());
+                let chain_arr = JsonValue::Array(chain.iter().map(JsonValue::string).collect());
                 (locale.clone(), chain_arr)
             }));
 
@@ -1139,13 +1138,7 @@ fn entry_source_to_json(source: &I18nEntrySource) -> JsonValue {
         ("origin", layer_origin_to_json(&source.origin)),
         (
             "placeholders",
-            JsonValue::Array(
-                source
-                    .placeholders
-                    .iter()
-                    .map(|p| JsonValue::string(p))
-                    .collect(),
-            ),
+            JsonValue::Array(source.placeholders.iter().map(JsonValue::string).collect()),
         ),
         ("value", JsonValue::string(&source.value)),
     ])
@@ -1156,13 +1149,7 @@ fn merged_entry_to_json(entry: &MergedI18nEntry) -> JsonValue {
         ("owner", layer_origin_to_json(&entry.owner)),
         (
             "placeholders",
-            JsonValue::Array(
-                entry
-                    .placeholders
-                    .iter()
-                    .map(|p| JsonValue::string(p))
-                    .collect(),
-            ),
+            JsonValue::Array(entry.placeholders.iter().map(JsonValue::string).collect()),
         ),
         (
             "shadowed_sources",
@@ -1213,7 +1200,7 @@ fn diagnostic_to_json(diag: &I18nAuditDiagnostic) -> JsonValue {
             JsonValue::Array(
                 diag.actual_placeholders
                     .iter()
-                    .map(|p| JsonValue::string(p))
+                    .map(JsonValue::string)
                     .collect(),
             ),
         ),
@@ -1223,7 +1210,7 @@ fn diagnostic_to_json(diag: &I18nAuditDiagnostic) -> JsonValue {
             JsonValue::Array(
                 diag.expected_placeholders
                     .iter()
-                    .map(|p| JsonValue::string(p))
+                    .map(JsonValue::string)
                     .collect(),
             ),
         ),

@@ -437,10 +437,7 @@ impl ModLockfileFilter {
         {
             return false;
         }
-        if !self.severities.is_empty() && !self.severities.contains(&severity) {
-            return false;
-        }
-        true
+        !(!self.severities.is_empty() && !self.severities.contains(&severity))
     }
 
     fn matches_drift_kind(&self, kind: ModLockfileDriftKind) -> bool {
@@ -1485,9 +1482,8 @@ fn project_snapshot_impl(input: &ModLockfilePanelInput<'_>) -> ModLockfilePanelS
     }
 
     let owned_report: Option<ModLockfileVerificationReport> = if input.verification_report.is_some()
+        || (input.profile_diff.is_some() && input.observed_profile.is_empty())
     {
-        None
-    } else if input.profile_diff.is_some() && input.observed_profile.is_empty() {
         None
     } else {
         Some(verify_mod_lockfile_with_options(
