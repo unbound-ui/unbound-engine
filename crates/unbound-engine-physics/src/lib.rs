@@ -17,6 +17,7 @@ pub mod time_machine;
 pub mod trigger_volume;
 pub mod types;
 pub mod vehicle_raycast_suspension;
+pub mod wind_vortex_field;
 pub mod world;
 
 pub use buoyancy_drag::{
@@ -104,6 +105,11 @@ pub use vehicle_raycast_suspension::{
     VEHICLE_RAYCAST_SUSPENSION_HASH_DOMAIN, VehicleControlInput, VehicleRaycastSuspensionSolver,
     VehicleStepOutput, VehicleSuspensionConfig, WheelConfig, WheelContactSample, WheelForceOutput,
     WheelSide,
+};
+pub use wind_vortex_field::{
+    BPS_SCALE, DEFAULT_MAX_NET_FORCE_MAGNITUDE, FalloffModel, FieldSampleResult, ForceFieldEmitter,
+    ForceFieldKind, MAX_FORCE_FIELDS, Vec3Mm, WIND_VORTEX_FIELD_HASH_DOMAIN, WindVortexField,
+    WindVortexFieldError, evaluate_falloff_bps, evaluate_gust_multiplier_bps, isqrt_u128,
 };
 pub use world::{MAX_PHYSICS_SNAPSHOT_BYTES, PhysicsWorld, StepEvents};
 
