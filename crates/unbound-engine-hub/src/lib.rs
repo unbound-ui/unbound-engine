@@ -57,6 +57,7 @@ mod replay_diff;
 mod replay_mod_audit;
 mod replay_profile_cli;
 mod scaffold;
+mod snapshot_diff_cli;
 mod stress;
 
 use std::collections::BTreeSet;
@@ -1527,6 +1528,14 @@ pub use crate::scaffold::{
     MAX_TARGET_PATH_BYTES, STARTER_RUST_TOOLCHAIN_TOML, ScaffoldFailure, ScaffoldOptions,
     ScaffoldReport, ScaffoldTemplate, sanitize_project_name, scaffold_project,
 };
+pub use crate::snapshot_diff_cli::{
+    MAX_SNAPSHOT_FILE_BYTES, MAX_SNAPSHOT_PARSE_DEPTH, SNAPSHOT_DIFF_JSON_SCHEMA_VERSION,
+    SNAPSHOT_DIFF_REPORT_DIGEST_DOMAIN, SNAPSHOT_DIFF_SNAPSHOT_DIGEST_DOMAIN,
+    SnapshotComponentDiff, SnapshotDiffKind, SnapshotDiffOptions, SnapshotDiffOutputFormat,
+    SnapshotDiffReport, SnapshotEntityDiff, SnapshotFieldDiff, SnapshotInputFormat,
+    SnapshotResourceDiff, SnapshotSubsystemHashDiff, SnapshotValue, diff_snapshot_bytes,
+    diff_snapshot_paths, snapshot_diff_usage_text,
+};
 pub use crate::stress::{
     BaselineEvaluation, CRASH_BUNDLE_DIR_NAME, CollectedCrashBundle, DEFAULT_SYNTHETIC_SCENARIO,
     DumpedReplayRecord, ExternalCommandRunner, RUNNER_CONTRACT_V1, RUNNER_CONTRACT_V2,
@@ -1764,6 +1773,12 @@ pub const EXIT_MOD_SANDBOX_AUDIT_STORE_IO_OR_FORMAT_ERROR: u8 = 164;
 pub const EXIT_REPLAY_PROFILE_MALFORMED: u8 = 165;
 pub const EXIT_REPLAY_PROFILE_IO_ERROR: u8 = 166;
 pub const EXIT_REPLAY_PROFILE_ANOMALY: u8 = 167;
+/// 世界快照离线差异对比命中差异（配合 `--fail-on-diff`）退出码。
+pub const EXIT_SNAPSHOT_DIFF_DETECTED: u8 = 168;
+/// 世界快照离线差异对比参数错误或文件 IO 不可读退出码。
+pub const EXIT_SNAPSHOT_DIFF_IO_ERROR: u8 = 169;
+/// 世界快照离线差异对比输入文件畸形、解析失败或结构非法退出码。
+pub const EXIT_SNAPSHOT_DIFF_MALFORMED: u8 = 170;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HubCli;
@@ -2468,6 +2483,18 @@ pub enum HubError {
         code: &'static str,
         report: String,
     },
+    SnapshotDiffDetected {
+        code: &'static str,
+        report: String,
+    },
+    SnapshotDiffIoError {
+        code: &'static str,
+        report: String,
+    },
+    SnapshotDiffMalformed {
+        code: &'static str,
+        report: String,
+    },
 }
 
 impl HubError {
@@ -2780,6 +2807,9 @@ impl HubError {
             Self::ReplayProfileMalformed { .. } => EXIT_REPLAY_PROFILE_MALFORMED,
             Self::ReplayProfileIoError { .. } => EXIT_REPLAY_PROFILE_IO_ERROR,
             Self::ReplayProfileAnomaly { .. } => EXIT_REPLAY_PROFILE_ANOMALY,
+            Self::SnapshotDiffDetected { .. } => EXIT_SNAPSHOT_DIFF_DETECTED,
+            Self::SnapshotDiffIoError { .. } => EXIT_SNAPSHOT_DIFF_IO_ERROR,
+            Self::SnapshotDiffMalformed { .. } => EXIT_SNAPSHOT_DIFF_MALFORMED,
         }
     }
 }
@@ -2952,7 +2982,10 @@ impl fmt::Display for HubError {
             | Self::ModSandboxAuditStoreIoOrFormatError { report, .. }
             | Self::ReplayProfileMalformed { report, .. }
             | Self::ReplayProfileIoError { report, .. }
-            | Self::ReplayProfileAnomaly { report, .. } => {
+            | Self::ReplayProfileAnomaly { report, .. }
+            | Self::SnapshotDiffDetected { report, .. }
+            | Self::SnapshotDiffIoError { report, .. }
+            | Self::SnapshotDiffMalformed { report, .. } => {
                 write!(f, "{report}")
             }
             Self::Asset(err) => write!(f, "{err}"),
@@ -3021,6 +3054,7 @@ where
         "replay-inspect" => run_replay_inspect(rest),
         "replay-diff" => run_replay_diff(rest),
         "replay-profile" => crate::replay_profile_cli::run_replay_profile(rest),
+        "snapshot-diff" => crate::snapshot_diff_cli::run_snapshot_diff(rest),
         "examples" => run_examples(rest),
         "doctor" => run_doctor(rest, false),
         "preflight" => run_doctor(rest, true),
@@ -3191,6 +3225,7 @@ pub fn usage_text() -> String {
         "  unbound-engine-hub replay-inspect <file.replay> [--mod-baseline <baseline.json|file.replay>] [--mod-policy strict|warn] [--json]",
         "  unbound-engine-hub replay-diff <expected> <actual> [--strategy binary|linear] [--window-overlap] [--mod-baseline <baseline.json|file.replay>] [--mod-policy strict|warn] [--json]",
         "  unbound-engine-hub replay-profile <file.replay> [--max-tick-gap <ticks>] [--fail-on-anomaly] [--format text|markdown|json] [--markdown] [--json]",
+        "  unbound-engine-hub snapshot-diff <base_snapshot> <target_snapshot> [--format text|markdown|json] [--markdown] [--json] [--fail-on-diff]",
         "  unbound-engine-hub examples [--json]",
         "  unbound-engine-hub doctor [<root>] [--project|--workspace] [--assets <dir>] [--mode dev|ship-cook] [--json]",
         "  unbound-engine-hub preflight [<project_root>] [--assets <dir>] [--mode dev|ship-cook] [--json]",
@@ -5146,7 +5181,8 @@ mod tests {
         EXIT_QA_FARM_BISECT_FAILED, EXIT_QA_FARM_CONFIG_INVALID, EXIT_QA_FARM_MATRIX_FAILED,
         EXIT_RELOAD_PLAN_FAILED, EXIT_REPLAY_DIVERGED, EXIT_REPLAY_FAILED,
         EXIT_REPLAY_PROFILE_ANOMALY, EXIT_REPLAY_PROFILE_IO_ERROR, EXIT_REPLAY_PROFILE_MALFORMED,
-        EXIT_SCAFFOLD_FAILED, EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED,
+        EXIT_SCAFFOLD_FAILED, EXIT_SNAPSHOT_DIFF_DETECTED, EXIT_SNAPSHOT_DIFF_IO_ERROR,
+        EXIT_SNAPSHOT_DIFF_MALFORMED, EXIT_STRESS_DETERMINISM_FAILED, EXIT_STRESS_EXECUTION_FAILED,
         EXIT_STRESS_THRESHOLD_FAILED, EXIT_VALIDATION_FAILED, HubCli, HubError, run_hub_args,
     };
 
@@ -5517,6 +5553,9 @@ mod tests {
             EXIT_REPLAY_PROFILE_MALFORMED,
             EXIT_REPLAY_PROFILE_IO_ERROR,
             EXIT_REPLAY_PROFILE_ANOMALY,
+            EXIT_SNAPSHOT_DIFF_DETECTED,
+            EXIT_SNAPSHOT_DIFF_IO_ERROR,
+            EXIT_SNAPSHOT_DIFF_MALFORMED,
         ];
         let mut unique = BTreeSet::new();
         for code in all_error_codes {
