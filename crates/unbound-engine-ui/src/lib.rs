@@ -53,6 +53,7 @@ pub mod stack;
 pub mod subtitle_cue_scheduler;
 pub mod time_machine;
 pub mod toast;
+pub mod tooltip_anchor_placer;
 pub mod virtual_list;
 
 pub use accessibility_tree::{
@@ -881,6 +882,13 @@ pub use time_machine::{UI_SNAPSHOT_MAGIC, UI_SNAPSHOT_VERSION, UI_TIME_MACHINE_P
 pub use toast::{
     DEFAULT_TOAST_MAX_CAPACITY, DEFAULT_TOAST_TTL_TICKS, ToastEntry, ToastOverflowPolicy,
     ToastPriority, ToastPushOutcome, ToastQueue, ToastQueueConfig, ToastRequest,
+};
+pub use tooltip_anchor_placer::{
+    DEFAULT_TOOLTIP_FAST_SWITCH_WINDOW_MS, DEFAULT_TOOLTIP_HIDE_GRACE_MS,
+    DEFAULT_TOOLTIP_SHOW_DELAY_MS, MAX_AVOID_RECTS, PlacedTooltip, RectPx,
+    TOOLTIP_ANCHOR_PLACER_PIE_PARTICIPANT_NAME, TOOLTIP_ANCHOR_PLACER_STATE_HASH_DOMAIN,
+    TooltipAnchorPlacer, TooltipAnchorSpec, TooltipPlacement, TooltipTimingConfig,
+    TooltipVisibilityState,
 };
 pub use virtual_list::{
     DEFAULT_VIRTUAL_LIST_ITEM_EXTENT, DEFAULT_VIRTUAL_LIST_OVERSCAN,
