@@ -9,6 +9,7 @@ pub mod queries;
 pub mod spatial_query_solver;
 pub mod swept;
 pub mod time_machine;
+pub mod trigger_volume;
 pub mod types;
 pub mod world;
 
@@ -41,6 +42,12 @@ pub use spatial_query_solver::{
     digest_spatial_hits_hex,
 };
 pub use time_machine::PhysicsTimeMachineRuntime;
+pub use trigger_volume::{
+    TriggerEntity, TriggerEntityId, TriggerShape, TriggerVolumeConfig, TriggerVolumeEvent,
+    TriggerVolumeEventKind, TriggerVolumeFrameStats, TriggerVolumeId, TriggerVolumeStateMachine,
+    TriggerVolumeStepReport, TriggerVolumeSummaryStats, digest_trigger_volume_events,
+    digest_trigger_volume_events_hex,
+};
 pub use types::{
     ActiveContact, ActiveSensorOverlap, BatchCapsuleSweepQuery, BatchRaycastQuery,
     BatchRaycastResult, BatchShapecastQuery, BatchSphereSweepQuery, BatchSweepResult,
