@@ -3,6 +3,7 @@ pub mod bus;
 pub mod command;
 pub mod dsp;
 pub mod ducking;
+pub mod music;
 pub mod occlusion;
 pub mod output;
 pub mod priority_group;
@@ -37,6 +38,14 @@ pub use dsp::{
 pub use ducking::{
     BusDuckingBusState, BusDuckingController, BusDuckingEnvelopeState, BusDuckingPreset,
     BusDuckingRule, MAX_DUCKING_TIME_SECS,
+};
+pub use music::{
+    DEFAULT_BPM_MILLI, DEFAULT_MUSIC_TICK_RATE_HZ, DEFAULT_SUBDIVISIONS_PER_BEAT, MAX_BPM_MILLI,
+    MAX_MUSIC_TICK_RATE_HZ, MAX_STEM_FADE_SECS, MIN_BPM_MILLI, MusicClock, MusicClockSnapshot,
+    MusicClockStep, MusicPosition, MusicQuantize, MusicSchedulerSnapshot, MusicSectionKind,
+    MusicSectionSpec, MusicStemSpec, MusicStepOutput, MusicTransitionScheduler,
+    PendingMusicStinger, PendingMusicTransition, StemGainSnapshot, TimeSignature,
+    VerticalStemMixer, VerticalStemMixerSnapshot,
 };
 pub use occlusion::{
     DEFAULT_GRAZING_OCCLUSION_SCALE, DEFAULT_OCCLUSION_EDGE_EPSILON,
