@@ -15,6 +15,7 @@ pub mod mod_bridge;
 pub mod mod_capability_policy_runtime_bridge;
 pub mod mod_dependency_lock_runtime_bridge;
 pub mod mod_hot_reload;
+pub mod mod_hot_reload_plan_delta_patch_runtime_bridge;
 pub mod mod_load_order_delta_patch_runtime_bridge;
 pub mod mod_profile_delta_patch_runtime_bridge;
 pub mod mod_profile_runtime_bridge;
@@ -281,6 +282,28 @@ pub use mod_hot_reload::{
     MOD_HOT_RELOAD_WORLD_BINDING_DOMAIN, ModConfigConflictPolicy, ModHotReloadAuditEvent,
     ModHotReloadCandidate, ModHotReloadCheckpoint, ModHotReloadCoordinator, ModHotReloadError,
     ModRuntimeConfigSnapshot, ModSafepointPhase, compute_world_hash_with_mod_state,
+};
+pub use mod_hot_reload_plan_delta_patch_runtime_bridge::{
+    DEFAULT_MAX_MOD_HOT_RELOAD_PLAN_DELTA_DIAGNOSTICS_LEN,
+    DEFAULT_MAX_MOD_HOT_RELOAD_PLAN_DELTA_EVENTS_LEN,
+    DEFAULT_MAX_MOD_HOT_RELOAD_PLAN_DELTA_HISTORY_LEN,
+    DEFAULT_MAX_MOD_HOT_RELOAD_PLAN_DELTA_ROLLBACK_STACK_LEN,
+    MOD_HOT_RELOAD_PLAN_DELTA_BRIDGE_PARTICIPANT_NAME,
+    MOD_HOT_RELOAD_PLAN_DELTA_BRIDGE_SCHEMA_VERSION,
+    MOD_HOT_RELOAD_PLAN_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+    MOD_HOT_RELOAD_PLAN_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+    MOD_HOT_RELOAD_PLAN_DELTA_BRIDGE_TX_DIGEST_DOMAIN, ModHotReloadPlanDeltaAuditGatePolicy,
+    ModHotReloadPlanDeltaBridgeError, ModHotReloadPlanDeltaDiagnosticSeverity,
+    ModHotReloadPlanDeltaEventKind, ModHotReloadPlanDeltaGateDecision,
+    ModHotReloadPlanDeltaGateVerdict, ModHotReloadPlanDeltaHotSwapFault,
+    ModHotReloadPlanDeltaHotSwapOutcome, ModHotReloadPlanDeltaPatchRuntimeBridge,
+    ModHotReloadPlanDeltaPersistRequest, ModHotReloadPlanDeltaPreviewOutcome,
+    ModHotReloadPlanDeltaReplayOutcome, ModHotReloadPlanDeltaRollbackOutcome,
+    ModHotReloadPlanDeltaRuntimeDiagnostic, ModHotReloadPlanDeltaRuntimeDiagnosticCode,
+    ModHotReloadPlanDeltaRuntimeEvent, ModHotReloadPlanDeltaRuntimePolicy,
+    ModHotReloadPlanDeltaRuntimeSnapshot, ModHotReloadPlanDeltaStatusSummary,
+    ModHotReloadPlanDeltaStoreLoadMode, ModHotReloadPlanDeltaStoreLoadOutcome,
+    ModHotReloadPlanDeltaTxRecord, ModHotReloadPlanDeltaTxStatus,
 };
 pub use mod_load_order_delta_patch_runtime_bridge::{
     DEFAULT_MAX_MOD_LOAD_ORDER_DIAGNOSTICS_LEN, DEFAULT_MAX_MOD_LOAD_ORDER_EVENTS_LEN,
@@ -698,6 +721,28 @@ pub mod prelude {
         MOD_HOT_RELOAD_WORLD_BINDING_DOMAIN, ModConfigConflictPolicy, ModHotReloadAuditEvent,
         ModHotReloadCandidate, ModHotReloadCheckpoint, ModHotReloadCoordinator, ModHotReloadError,
         ModRuntimeConfigSnapshot, ModSafepointPhase, compute_world_hash_with_mod_state,
+    };
+    pub use crate::mod_hot_reload_plan_delta_patch_runtime_bridge::{
+        DEFAULT_MAX_MOD_HOT_RELOAD_PLAN_DELTA_DIAGNOSTICS_LEN,
+        DEFAULT_MAX_MOD_HOT_RELOAD_PLAN_DELTA_EVENTS_LEN,
+        DEFAULT_MAX_MOD_HOT_RELOAD_PLAN_DELTA_HISTORY_LEN,
+        DEFAULT_MAX_MOD_HOT_RELOAD_PLAN_DELTA_ROLLBACK_STACK_LEN,
+        MOD_HOT_RELOAD_PLAN_DELTA_BRIDGE_PARTICIPANT_NAME,
+        MOD_HOT_RELOAD_PLAN_DELTA_BRIDGE_SCHEMA_VERSION,
+        MOD_HOT_RELOAD_PLAN_DELTA_BRIDGE_SNAPSHOT_DIGEST_DOMAIN,
+        MOD_HOT_RELOAD_PLAN_DELTA_BRIDGE_STATE_DIGEST_DOMAIN,
+        MOD_HOT_RELOAD_PLAN_DELTA_BRIDGE_TX_DIGEST_DOMAIN, ModHotReloadPlanDeltaAuditGatePolicy,
+        ModHotReloadPlanDeltaBridgeError, ModHotReloadPlanDeltaDiagnosticSeverity,
+        ModHotReloadPlanDeltaEventKind, ModHotReloadPlanDeltaGateDecision,
+        ModHotReloadPlanDeltaGateVerdict, ModHotReloadPlanDeltaHotSwapFault,
+        ModHotReloadPlanDeltaHotSwapOutcome, ModHotReloadPlanDeltaPatchRuntimeBridge,
+        ModHotReloadPlanDeltaPersistRequest, ModHotReloadPlanDeltaPreviewOutcome,
+        ModHotReloadPlanDeltaReplayOutcome, ModHotReloadPlanDeltaRollbackOutcome,
+        ModHotReloadPlanDeltaRuntimeDiagnostic, ModHotReloadPlanDeltaRuntimeDiagnosticCode,
+        ModHotReloadPlanDeltaRuntimeEvent, ModHotReloadPlanDeltaRuntimePolicy,
+        ModHotReloadPlanDeltaRuntimeSnapshot, ModHotReloadPlanDeltaStatusSummary,
+        ModHotReloadPlanDeltaStoreLoadMode, ModHotReloadPlanDeltaStoreLoadOutcome,
+        ModHotReloadPlanDeltaTxRecord, ModHotReloadPlanDeltaTxStatus,
     };
     pub use crate::mod_load_order_delta_patch_runtime_bridge::{
         DEFAULT_MAX_MOD_LOAD_ORDER_DIAGNOSTICS_LEN, DEFAULT_MAX_MOD_LOAD_ORDER_EVENTS_LEN,
