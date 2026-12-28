@@ -19,6 +19,7 @@ pub mod macro_injector;
 pub mod motion_input;
 pub mod player_router;
 pub mod queue;
+pub mod radial_stick_flick_detector;
 pub mod remap_profile;
 pub mod remapping_solver;
 pub mod replay;
@@ -124,6 +125,10 @@ pub use player_router::{
 pub use queue::{
     ActionBuffer, InputSource, LiveInputSource, PendingInputQueue, RawInputEvent,
     ScriptedInputSource, TickDeviceObservation,
+};
+pub use radial_stick_flick_detector::{
+    OctantDirection, RADIAL_STICK_FLICK_DETECTOR_HASH_DOMAIN, RadialStickFlickDetector,
+    StickChannelId, StickFlickConfig, StickFlickError, StickFlickEvent, StickSample,
 };
 pub use remap_profile::{REMAP_PROFILE_SCHEMA_VERSION, RemapProfile};
 pub use remapping_solver::{
