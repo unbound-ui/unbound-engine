@@ -4,6 +4,7 @@ pub mod clip;
 pub mod curve;
 pub mod error;
 pub mod event_track;
+pub mod facial_blendshape_channel_mixer;
 pub mod foot_locking_solver;
 pub mod gltf_loader;
 #[cfg(feature = "gpu-skinning")]
@@ -58,6 +59,13 @@ pub use error::AnimationError;
 pub use event_track::{
     AnimEventPayload, AnimNotifyPhase, AnimationEvent, AnimationEventTrack, AnimationNotifyState,
     EventTriggerCursor, NotifyEndReason,
+};
+pub use facial_blendshape_channel_mixer::{
+    FACIAL_BLENDSHAPE_MIXER_HASH_DOMAIN, FACIAL_WEIGHT_BPS_SCALE, FacialBlendshapeChannelMixer,
+    FacialChannelDiagnostic, FacialChannelId, FacialChannelSpec, FacialLayerBlendMode,
+    FacialLayerId, FacialLayerKind, FacialLayerSpec, FacialMixStepOutput, FacialMixerConfig,
+    FacialMixerError, FacialMutexGroupDiagnostic, FacialMutexGroupId, FacialMutexGroupSpec,
+    MutexSuppressionPolicy,
 };
 pub use foot_locking_solver::{
     FOOT_LOCKING_HASH_DOMAIN, FOOT_LOCKING_SNAPSHOT_VERSION, FootId, FootLockBlendCurve,
