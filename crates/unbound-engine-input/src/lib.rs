@@ -9,6 +9,7 @@ pub mod gamepad;
 pub mod haptics;
 pub mod input_buffer;
 pub mod macro_injector;
+pub mod player_router;
 pub mod queue;
 pub mod remap_profile;
 pub mod replay;
@@ -57,6 +58,11 @@ pub use input_buffer::{
     BufferedInput, DEFAULT_INPUT_BUFFER_CAPACITY, DEFAULT_INPUT_BUFFER_WINDOW, InputBuffer,
 };
 pub use macro_injector::{InputMacroStep, InputScriptPlayer, sanitize_raw_input_event};
+pub use player_router::{
+    DeviceAssignment, DisconnectPolicy, JoinOnPressPolicy, KeyboardZone, MAX_PLAYER_SLOTS,
+    MIN_PLAYER_SLOTS, PlayerInputRouter, PlayerRouterConfig, PlayerRouterError, PlayerRouterEvent,
+    PlayerSlot, PlayerSlotInfo, SlotConnectionState,
+};
 pub use queue::{
     ActionBuffer, InputSource, LiveInputSource, PendingInputQueue, RawInputEvent,
     ScriptedInputSource, TickDeviceObservation,

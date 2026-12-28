@@ -16,7 +16,8 @@ pub use determinism::{
     verify_feature_combination,
 };
 pub use joints::{
-    JointConfig, JointConstraint, JointConstraintSet, JointId, JointLimits, JointMotor,
+    BreakableConfig, JointBreakReason, JointBrokenEvent, JointConfig, JointConstraint,
+    JointConstraintSet, JointId, JointKind, JointLimits, JointMotor, JointReactionTelemetry,
 };
 pub use kcc::{
     AutostepConfig, CharacterLength, CharacterMotorConfig, CharacterMotorInput,
