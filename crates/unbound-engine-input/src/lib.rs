@@ -1,5 +1,6 @@
 pub mod accessibility;
 pub mod action_map;
+pub mod adaptive_trigger_resistance_curve;
 pub mod aim_assist_magnetism_filter;
 pub mod analog_deadzone_calibrator;
 pub mod chord_sequence_matcher;
@@ -37,6 +38,11 @@ pub use action_map::{
     ActionBinding, ActionKind, ActionMap, ActionRebindProfile, BindingConflict, BindingOverride,
     BindingPatch, BindingSource, DigitalBinding, InputContext, InputContextId, InputContextStack,
     PhysicalInput,
+};
+pub use adaptive_trigger_resistance_curve::{
+    ADAPTIVE_TRIGGER_RESISTANCE_CURVE_HASH_DOMAIN, AdaptiveTriggerError,
+    AdaptiveTriggerResistanceCurve, ResistanceControlPoint, TRIGGER_BPS_SCALE, TriggerChannelKey,
+    TriggerFeedbackCommand, TriggerProfile, TriggerSide,
 };
 pub use aim_assist_magnetism_filter::{
     AIM_ASSIST_BPS_SCALE, AIM_ASSIST_MAGNETISM_FILTER_HASH_DOMAIN,
