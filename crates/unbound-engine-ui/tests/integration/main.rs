@@ -39,6 +39,7 @@ mod perf_06_zero_alloc;
 mod perf_zero_alloc_and_determinism;
 mod pie_viewport_passthrough;
 mod rich_text_bidi;
+mod subtitle_cue_scheduler;
 mod w4_focus_and_projection;
 mod w5_hud_pool_and_anchors;
 mod w5_minimap_and_floating_text;

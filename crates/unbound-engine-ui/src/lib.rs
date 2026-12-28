@@ -47,6 +47,7 @@ pub mod quest;
 pub mod rich_text_bidi;
 pub mod runtime;
 pub mod stack;
+pub mod subtitle_cue_scheduler;
 pub mod time_machine;
 pub mod toast;
 pub mod virtual_list;
@@ -833,6 +834,20 @@ pub use runtime::{
 pub use stack::{
     FocusTrapSpec, InputConfig, ScreenDescriptor, ScreenId, ScreenLayerKind, UiFocusStateSnapshot,
     UiInputMode, UiInputSourceKind, UiScreenStack, UiScreenStackSnapshot,
+};
+pub use subtitle_cue_scheduler::{
+    ActiveSubtitleSlot, DEFAULT_SUBTITLE_MAX_HOLD_TICKS, DEFAULT_SUBTITLE_MAX_PENDING_QUEUE,
+    DEFAULT_SUBTITLE_MAX_VISIBLE_SLOTS, DEFAULT_SUBTITLE_MIN_HOLD_TICKS,
+    DEFAULT_SUBTITLE_READING_SPEED_PERMILLE, DEFAULT_SUBTITLE_SPEAKER_COOLDOWN_TICKS,
+    DEFAULT_SUBTITLE_SPEAKER_PALETTE, DEFAULT_SUBTITLE_TICKS_PER_SECOND,
+    MAX_SUBTITLE_READING_SPEED_PERMILLE, MIN_SUBTITLE_READING_SPEED_PERMILLE,
+    SUBTITLE_BASE_LEAD_IN_TICKS, SUBTITLE_CJK_CHAR_WEIGHT_US, SUBTITLE_CUE_FRAME_HASH_DOMAIN,
+    SUBTITLE_CUE_PIE_PARTICIPANT_NAME, SUBTITLE_CUE_STATE_HASH_DOMAIN,
+    SUBTITLE_LATIN_WORD_WEIGHT_US, SUBTITLE_SPEAKER_COLOR_HASH_DOMAIN,
+    SUBTITLE_SYMBOL_CHAR_WEIGHT_US, SubtitleCueError, SubtitleCueRequest, SubtitleCueScheduler,
+    SubtitleDirectionHint, SubtitleHoldBounds, SubtitleSchedulerConfig, SubtitleSchedulerTelemetry,
+    SubtitleSpeakerColor, SubtitleStepReport, SubtitleTextMetrics, SubtitleTrack,
+    compute_subtitle_hold_bounds, deterministic_speaker_color,
 };
 pub use time_machine::{UI_SNAPSHOT_MAGIC, UI_SNAPSHOT_VERSION, UI_TIME_MACHINE_PARTICIPANT_NAME};
 pub use toast::{
