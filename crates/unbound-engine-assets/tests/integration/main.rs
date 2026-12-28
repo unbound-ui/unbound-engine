@@ -9,6 +9,7 @@ mod asset_pack_planner;
 mod asset_preload_manifest_planner;
 mod asset_refcount_pin_ledger;
 mod asset_shader_variant_warmup_planner;
+mod asset_streaming_bandwidth_cap_governor_tests;
 mod assets_perf_and_fault_injection;
 mod e2_bundle_diagnostics;
 mod e5_i18n_asset_variant;

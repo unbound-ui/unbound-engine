@@ -1072,3 +1072,13 @@ pub use asset_bundle_delta_diff_planner::{
     ASSET_BUNDLE_DELTA_DIFF_PLANNER_STATE_HASH_DOMAIN, AssetBundleDeltaDiffPlanner,
     AssetBundleEntry, BundleDeltaError, BundleDeltaPlan, DeltaAction, DeltaBatch,
 };
+
+pub mod asset_streaming_bandwidth_cap_governor;
+pub use asset_streaming_bandwidth_cap_governor::{
+    ASSET_STREAMING_BANDWIDTH_CAP_GOVERNOR_STATE_HASH_DOMAIN, ApprovedAssetGrant,
+    AssetStreamingBandwidthCapGovernor, BANDWIDTH_BPS_DENOMINATOR, BandwidthCapConfig,
+    BandwidthCapError, BandwidthLoadRequest, BandwidthProfile, BandwidthTickReport,
+    BandwidthTierSpec, DEFAULT_EMERGENCY_PRIORITY_THRESHOLD, DEFAULT_MAX_PENDING_REQUESTS,
+    PRIORITY_BACKGROUND, PRIORITY_EMERGENCY, PRIORITY_HIGH, PRIORITY_NORMAL,
+    PendingStreamingRequest,
+};
