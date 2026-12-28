@@ -1,6 +1,7 @@
 pub mod area_flags;
 pub mod avoidance;
 pub mod avoidance_ext;
+pub mod cover_point_evaluator;
 pub mod crowd_orca;
 pub mod dynamic_obstacle;
 pub mod flow_field;
@@ -23,6 +24,11 @@ pub use avoidance::{
 pub use avoidance_ext::{
     AvoidanceAgentState, AvoidanceExtConfig, AvoidancePriority, AvoidanceSolveOutcome,
     PriorityAvoidanceScratch, solve_priority_avoidance, solve_priority_avoidance_into,
+};
+pub use cover_point_evaluator::{
+    CoverEvalConfig, CoverHeight, CoverOccupancy, CoverOccupantId, CoverPoint, CoverPointError,
+    CoverPointEvaluator, CoverPointId, CoverQueryFilter, CoverScoreBreakdown, CoverVisibilityHit,
+    DEFAULT_COVER_CELL_SIZE, MAX_COVER_POINTS, MIN_NORMAL_LEN_SQ, ThreatId, ThreatSource,
 };
 pub use crowd_orca::{
     OrcaAgent, OrcaAgentId, OrcaAgentStepResult, OrcaConfig, OrcaCrowdSolver, OrcaDeadlockStatus,
