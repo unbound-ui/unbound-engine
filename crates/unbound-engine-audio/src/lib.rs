@@ -20,6 +20,7 @@ pub mod service;
 pub mod snapshot;
 pub mod sound_attenuation_cone_eval;
 pub mod sound_bank;
+pub mod sound_propagation_delay_queue;
 pub mod sound_trigger_throttle_gate;
 pub mod spatial;
 pub mod synth;
@@ -170,6 +171,13 @@ pub use sound_bank::{
     QuantizerClockConfig, QueueOverflowPolicy, RandomContainer, ResolvedSound, ResolvedSoundLayer,
     ScheduleOutcome, ScheduledTrigger, SequenceContainer, SequenceMode, SoundBank, SoundContainer,
     SoundEntry, SoundEvalContext, SwitchContainer,
+};
+pub use sound_propagation_delay_queue::{
+    AIR_ABSORPTION_STEP_MM, DEFAULT_AIR_ABSORPTION_PER_100M_PERMILLE, DEFAULT_MAX_DELAY_MS,
+    DEFAULT_MAX_PENDING_EVENTS, DEFAULT_SPEED_OF_SOUND_MM_S, DEFAULT_TELEPORT_FLUSH_DISTANCE_MM,
+    DelayedSoundSeq, MAX_GAIN_PERMILLE, MAX_LOWPASS_CUTOFF_HZ, MIN_LOWPASS_CUTOFF_HZ, Pos3Mm,
+    PropagationConfig, PropagationError, SOUND_PROPAGATION_DELAY_QUEUE_HASH_DOMAIN,
+    ScheduledAcousticWave, SoundCueId, SoundPropagationDelayQueue,
 };
 pub use sound_trigger_throttle_gate::{
     DEFAULT_CLUSTER_RADIUS_MM, DEFAULT_GAIN_JITTER_MILLIDB, DEFAULT_MAX_TRIGGERS_IN_WINDOW,
