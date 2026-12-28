@@ -17,6 +17,7 @@ pub mod materials;
 pub mod plugin;
 pub mod projectile_ballistics_stepper;
 pub mod queries;
+pub mod rope_pulley_tension_solver;
 pub mod soft_body_chain;
 pub mod spatial_query_solver;
 pub mod spring_damper_suspension_equilibrium;
@@ -129,6 +130,16 @@ pub use projectile_ballistics_stepper::{
     ProjectileId, ProjectileSpec, ProjectileState, StopReason, SurfaceImpact, Vec3Milli,
 };
 pub use queries::{LineOfSightResult, SpatialQueryHelper};
+pub use rope_pulley_tension_solver::{
+    DEFAULT_MAX_PULLEYS_PER_SYSTEM, DEFAULT_MAX_ROPE_SYSTEMS, DEFAULT_PULLEY_DT_MS,
+    DEFAULT_PULLEY_EQUILIBRIUM_ACCEL_TOLERANCE_MM_S2,
+    DEFAULT_PULLEY_EQUILIBRIUM_VELOCITY_TOLERANCE_MM_S, DEFAULT_PULLEY_GRAVITY_MM_S2,
+    DEFAULT_ROPE_PULLEY_MAX_EVENT_LOG_LEN, PulleyNodeId, PulleyNodeSpec, PulleyNodeState,
+    ROPE_PULLEY_BPS_SCALE, ROPE_PULLEY_MILLI_SCALE, ROPE_PULLEY_TENSION_SOLVER_HASH_DOMAIN,
+    RopeBreakReason, RopePulleyConfig, RopePulleyError, RopePulleyEvent, RopePulleyEventKind,
+    RopePulleyStepInput, RopePulleyStepReport, RopePulleyTensionSolver, RopeSystemExternalInput,
+    RopeSystemId, RopeSystemSpec, RopeSystemState, RopeSystemStatus, TENSION_WARNING_RATIO_BPS,
+};
 pub use soft_body_chain::{
     AngleLimitConstraint, ChainId, ChainNode, ChainState, DEFAULT_CHAIN_DAMPING,
     DEFAULT_CHAIN_GRAVITY, DEFAULT_CHAIN_MAX_SPEED, DEFAULT_CHAIN_SOLVER_ITERATIONS,
