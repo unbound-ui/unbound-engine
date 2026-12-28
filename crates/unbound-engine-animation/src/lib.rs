@@ -20,6 +20,7 @@ pub mod mixer;
 pub mod motion_matching;
 pub mod plugin;
 pub mod pose;
+pub mod pose_lod_update_budgeter;
 pub mod root_motion;
 pub mod root_motion_timeline;
 pub mod skeleton;
@@ -134,6 +135,11 @@ pub use plugin::{
     reset_animation_pie_state_with_events, restore_animation_pie_snapshot,
 };
 pub use pose::{BoneSocket, BoneSocketSet, SkeletonPose, normal_matrix_from_mat4};
+pub use pose_lod_update_budgeter::{
+    AnimActorId, POSE_LOD_BPS_SCALE, POSE_LOD_UPDATE_BUDGETER_HASH_DOMAIN, PoseLodActorInput,
+    PoseLodBudgetConfig, PoseLodBudgetSnapshot, PoseLodTickDecision, PoseLodTier,
+    PoseLodUpdateBudgeter,
+};
 pub use root_motion::{
     RootMotionConfig, RootMotionDelta, RootMotionKccHandoff, extract_clip_root_motion,
     extract_yaw_radians, strip_root_motion_from_pose, wrap_angle_radians,
