@@ -12,6 +12,7 @@ debug-overlay = [
     "unbound-engine-inspector/debug-overlay",
 ]
 editor = ["debug-overlay", "unbound-engine-inspector/editor"]
+script-chascript = ["dep:chascript"]
 
 [dependencies]
 unbound-engine-macros = { workspace = true }
@@ -26,6 +27,7 @@ unbound-engine-ui = { workspace = true }
 unbound-engine-nav = { workspace = true }
 unbound-engine-persist = { workspace = true }
 unbound-engine-inspector = { workspace = true, optional = true }
+chascript = { workspace = true, optional = true }
 unbound-app = { workspace = true }
 unbound-i18n = { workspace = true }
 unbound-3d-host = { workspace = true }

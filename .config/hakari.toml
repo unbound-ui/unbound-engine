@@ -26,9 +26,9 @@ dep-format-version = "4"
 [traversal-excludes]
 # 排除本地子模块 UI/3D 框架 crate 或工作区内 proc-macro crate：
 workspace-members = ["unbound-engine-macros"]
-# 排除不宜全局特性统一的原生 C / FFI / GPU 绑定：
-# third-party = [{ name = "ash" }, { name = "sdl3-sys" }]
+# 排除不宜全局特性统一的原生 C / FFI / GPU 绑定及可选脚本后端：
+third-party = [{ name = "chascript" }]
 
 [final-excludes]
 # workspace-members = []
-# third-party = []
+third-party = [{ name = "chascript" }]

@@ -1,5 +1,7 @@
 pub mod assembly;
 pub mod bridge;
+#[cfg(feature = "script-chascript")]
+pub mod chascript_backend;
 pub mod crash_blackbox;
 pub mod debug_viz;
 pub mod event_blueprint;
@@ -91,6 +93,13 @@ pub use bridge::{
     build_viewport_r5_feature_snapshot, build_viewport_r5_feature_snapshot_with_pool,
     inspect_viewport_hiz_mip, inspect_viewport_octahedral_normal,
     sync_viewport_r4_to_debug_overlay, sync_viewport_r5_to_debug_overlay,
+};
+#[cfg(feature = "script-chascript")]
+pub use chascript_backend::{
+    CHASCRIPT_BACKEND_SCHEMA_VERSION, CHASCRIPT_MAX_LOOP_UNROLL, CHASCRIPT_SOURCE_DIGEST_DOMAIN,
+    ChaScriptCompileError, ChaScriptCompiledModule, ChaScriptHotReloadError,
+    ChaScriptHotReloadReport, ChaScriptHotReloadSession, compile_chascript_module,
+    compile_chascript_source, hash_chascript_source,
 };
 pub use crash_blackbox::{
     BacktraceFrame, CRASH_BUNDLE_DIR_NAME, CRASH_DIAGNOSTIC_FILE_NAME,

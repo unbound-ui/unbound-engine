@@ -69,6 +69,7 @@ tempfile = "3.27.0"
 directories = "6.0.0"
 crc32fast = "1.5"
 blake3 = "1.8"
+chascript = { git = "https://github.com/ChahuProject/cha-script.git", rev = "3657fc2c8665b870abe6787d10520ce9777ea573", default-features = false }
 
 # 对齐 dev/test 编译档：工作区 crate 保持 opt-level = 0 与行号表（兼顾极速增量编译与完整 panic 堆栈）；第三方依赖在 dev 与 test 下统一采用 opt-level = 2、debug = 0，确保 Cargo 100% 复用同一份已编译依赖且消除巨型 PDB。
 [profile.dev]

@@ -1,3 +1,5 @@
+#[cfg(feature = "script-chascript")]
+mod chascript_sandbox;
 mod cross_subsystem_hardening;
 mod cross_subsystem_soak_chaos;
 mod e3_bridge_contract;
