@@ -859,14 +859,11 @@ impl UiModalFocusTrapStackGuard {
         min_priority: ModalTrapPriority,
     ) -> Vec<ModalFocusTrapEvent> {
         let mut events = Vec::new();
-        loop {
-            let Some(idx) = self
-                .stack
-                .iter()
-                .position(|frame| frame.priority < min_priority && frame.allow_preemption)
-            else {
-                break;
-            };
+        while let Some(idx) = self
+            .stack
+            .iter()
+            .position(|frame| frame.priority < min_priority && frame.allow_preemption)
+        {
             let _ = self.remove_stack_index_internal(idx, None, &mut events);
             self.stats.total_preempted = self.stats.total_preempted.saturating_add(1);
         }

@@ -26,7 +26,7 @@
 # PENGJ_TEMPLATE_END
 
 # 从 nextest 中排除的包（例如零测试示例二进制或仅需预构建的 cdylib）
-exclude_from_tests = []
+exclude_from_tests = ["workspace-hack"]
 
 # 改动命中以下路径时强制全量跑完所有分区
 full_run_paths = [
