@@ -59,6 +59,24 @@
 #   publish_crates_io —— 是否开启可选 crates.io 发布步骤（默认 false）
 #   publish_cmd       —— 可选自定义包注册表发布命令
 #
+# `[release.installer]`（内置桌面安装包构建；`"desktop"` 模式默认开启）：
+#   enabled              —— 是否在便携包之外自动构建原生安装包（Windows Setup `.exe` + Linux `.deb`）
+#   app_id               —— 反向域名应用标识（如 `"dev.unbound.my-app"`）
+#   app_name             —— 面向用户的应用展示名称
+#   publisher            —— 发布者/组织名称
+#   description          —— 应用简短单行描述
+#   homepage             —— 可选项目主页 URL（留空默认取 GitHub 仓库地址）
+#   windows_enabled      —— 是否通过 `unbound-installer` 构建 Windows Fluent 安装包（默认跟随 `enabled`）
+#   windows_manifest     —— 可选自定义 schema v2 `installer.toml` 路径（留空则自动生成）
+#   windows_icon         —— 可选 `.ico` 图标相对路径
+#   windows_tag          —— 锁定的 `unbound-installer` 发布版本标签（默认 `"v0.6.4"`）
+#   windows_silent_e2e   —— 是否在 Windows Runner 上执行静默安装与卸载 E2E 硬门禁（默认 true）
+#   linux_deb_enabled    —— 是否构建符合 FHS 规范的 Linux `.deb` 安装包（默认跟随 `enabled`）
+#   linux_deb_depends    —— Debian `Depends` 依赖声明（默认 `"libc6, libvulkan1"`）
+#   linux_deb_section    —— Debian `Section` 分类（默认 `"utils"`）
+#   linux_deb_categories —— FreeDesktop `.desktop` 的 `Categories`（默认 `"Utility;"`）
+#   linux_deb_icon       —— 可选仓库内 `.svg` 或 `.png` 图标路径
+#
 # `[[release.targets]]`（`"cli"` / `"desktop"` 平台矩阵；`"library"` 模式留空）：
 #   id、runner、os、arch、rust_target，以及可选单目标覆写 `smoke_cmd`、`package_cmd`、
 #   `extra_asset_globs` 与 `delta_root`。
@@ -111,6 +129,24 @@ delta_root = ""
 [release.library]
 publish_crates_io = false
 publish_cmd = ""
+
+[release.installer]
+enabled = true
+app_id = "dev.unbound-ui.engine"
+app_name = "Unbound Engine"
+publisher = "Unbound UI"
+description = "Cross-platform 3D game engine built with Unbound UI and Unbound 3D"
+homepage = "https://github.com/unbound-ui/unbound-engine"
+windows_enabled = true
+windows_manifest = ""
+windows_icon = ""
+windows_tag = "v0.6.4"
+windows_silent_e2e = true
+linux_deb_enabled = true
+linux_deb_depends = "libc6, libasound2t64 | libasound2, libvulkan1"
+linux_deb_section = "devel"
+linux_deb_categories = "Development;IDE;"
+linux_deb_icon = ""
 
 [[release.targets]]
 id = "windows-x64"
